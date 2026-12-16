@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from .fields import ALL_FIELD_SPECS, is_critical
 from .local_transport import container_pairs
 from .lumber_bundles import BundleCell
-from .source_layout import Word, bounds, visual_rows
+from .source_layout import Word, bounds, read_scan_region, visual_rows
 from .wood_commercial import commercial_cells
 
 
@@ -70,7 +71,7 @@ def _cn_export(lines):
 def _wood_form(lines):
     """Vietnamese quarantine forms and Bảng kê gỗ nhập khẩu."""
     text = "\n".join(" ".join(w.text for w in row) for row in lines)
-    if not re.search(r"kiểm dịch thực vật|khối lượng cả bì|chủ gỗ nhập khẩu|thông tin chi tiết gỗ|chủ gỗ nhập khẩ", text, re.I):
+    if not re.search(r"kiểm dịch thực vật|khối lượng cả bì|thông tin chi tiết gỗ|chủ gỗ nhập khẩ|xác nhận của cơ quan kiểm dịch", text, re.I):
         return []
     fields = []
     rules = [
@@ -86,6 +87,8 @@ def _wood_form(lines):
         (r"^Nơi đi:\s*(.+)$", "transport.receipt_place"),
         (r"^Nơi đến:\s*(.+)$", "transport.delivery_place"),
         (r"(?:Số lượng và loại bao bì|Số lượng):\s*(\d+)\s+kiện", "transport.packages"),
+        (r"(?:Số lượng và loại bao bì|Số lượng):\s*\d+\s+(kiện)\b", "transport.package_unit"),
+        (r"^Những vật thể .+ sau đây:\s*(.+)$", "line.description"),
         (r"Tên khoa học:\s*(.+)$", "line.spec"),
         (r"^(?:\d+[.)]\s*)?Tên hàng:\s*(.+)$", "line.description"),
         (r"cá nhân xuất khẩu:\s*(.+)$", "party.exporter"),
@@ -94,16 +97,29 @@ def _wood_form(lines):
         (r"(?:MST:|MST/MSDN/CMND/CCCD)\s*(\d{10,13})\b", "party.importer.tax_code"),
         (r"Tên chủ gỗ xuất khẩ[u:]?\s*(.+)$", "party.exporter"),
         (r"Tên chủ gỗ nhập khẩ[u:]?\s*(.+?)\s+MST/", "party.importer"),
-        (r"(?:Số\(1\)|Vào số số):\s*([\w/-]+)", "document.doc_number"),
+        (r"(?:Số\(1\)|Vào số(?: số)?):\s*([\w/-]+)", "document.doc_number"),
         (r"(?:^|\s)(ngày \d{1,2} tháng \d{1,2} năm \d{4})", "document.issue_date"),
     ]
     role = None
-    for row in lines:
+    for i, row in enumerate(lines):
         label = " ".join(w.text for w in row).casefold()
-        if label.startswith("địa chỉ:") and role:
-            fields.extend(_capture(row, r"^Địa chỉ:\s*(.+)$", ["party." + role + ".address"]))
+        if label.startswith("giấy đăng ký kiểm dịch thực vật") and i:
+            fields.extend(_capture(lines[i-1], r"^(\d{5,12})$", ["document.doc_number"]))
+        if label.startswith("chi cục kiểm dịch thực vật vùng") and "giấy chứng nhận kiểm dịch" in text.casefold():
+            name = list(row)
+            if i+1 < len(lines) and re.fullmatch(r"[IVX]{1,5}", " ".join(w.text for w in lines[i+1])):
+                name += lines[i+1]
+            fields.extend(_capture(name, r"^(Chi cục kiểm dịch thực vật vùng [IVX]{1,5})$", ["document.issuer"]))
+        if role and re.match(r"^(?:\d+[.)]\s*)?địa chỉ(?:\(\d+\))?:", label):
+            fields.extend(_capture(row, r"^(?:\d+[.)]\s*)?Địa chỉ(?:\(\d+\))?:\s*(?:Địa chỉ:\s*)?(.+)$",
+                                   [f"party.{role}.address"]))
+            continue
+        if role and re.match(r"^(?:\d+[.)]\s*)?(?:số )?điện thoại\b", label):
+            fields.extend(_capture(row, r"điện thoại\s*:?\s*(\+?[\d ()-]{7,22}\d)\b", [f"party.{role}.phone"]))
+            fields.extend(_capture(row, r"E-?mail:\s*([^\s@]+@[^\s@]+\.[^\s@]+)", [f"party.{role}.email"]))
         role = next((name for suffix, name in (
             ("cơ sở sản xuất:", "producer"), ("cá nhân xuất khẩu:", "exporter"),
+            ("chủ gỗ nhập khẩ", "importer"), ("chủ gỗ xuất khẩ", "exporter"),
             ("cá nhân nhập khẩu:", "importer")) if suffix in label), None)
         for pattern, key in rules:
             fields.extend(_capture(row, pattern, [key], 1 if key.startswith("line.") else None, "comma_decimal"))
@@ -144,6 +160,154 @@ def _phyto(lines):
         fields.extend(_capture(row, r"\(\d+\) ((?:[A-Z]{4}\d{7})(?: [A-Z]{4}\d{7})*)\b",
                                ["transport.container_no"]))
         fields.extend(_capture(row, r"\(\d+\) ([A-Za-z]+ [a-z]+)$", ["line.spec"], 1))
+    for i, row in enumerate(lines[:-1]):
+        label = " ".join(w.text for w in row).upper()
+        if "PLACE OF ORIGIN" in label:
+            fields.extend(_capture(lines[i+1], r"^\(\d+\)\s+[^,]+,\s*([A-Z]{2,3})\b", ["transport.origin_country_code"]))
+        if "DECLARED POINT OF ENTRY" in label:
+            fields.extend(_capture(lines[i+1], r"^\(\d+\)\s+(.+?)(?:\s+\(\d+\)|$)", ["transport.destination_port"]))
+    return fields
+
+
+def _trade_headers(lines, kind):
+    """Take labelled values from the same physical line, including split PDF cells."""
+    fields = []
+    if lines and kind in {"COMMERCIAL_INVOICE", "PACKING_LIST"}:
+        first = " ".join(w.text for w in lines[0])
+        if re.fullmatch(r"[^:]{2,100}\b(?:LTD|LLC|LIMITED|INC|GMBH)\.?", first, re.I):
+            if len(lines) > 1:
+                fields.extend(_capture(lines[1], r"^((?:NO\.?\s*\d|RM\s+\d|\d+[, ]|BUILDING\s+\d).{6,175})$",
+                                       ["party.issuer.address"]))
+            for row in lines[1:4]:
+                fields.extend(_capture(row, r"^(?:TEL|PHONE)\.?\s*:\s*(\+?[\d() -]{6,22}\d)\b", ["party.issuer.phone"]))
+    for row in lines:
+        fields.extend(_capture(row, r"\bPAYMENT(?: TERMS?)?\s*:\s*(?:BY\s+)?(T/T|TTR|L/C|D/P|D/A)\b",
+                               ["transport.payment_method"]))
+        fields.extend(_capture(row, r"\bPAYMENT TERMS?\s*:\s*(?:T/T|TTR|L/C|D/P|D/A)\s+"
+                               r"(AGAINST COPY OF DOCUMENTS|NET \d+ DAYS|AT SIGHT)\b", ["payment.terms"]))
+        fields.extend(_capture(row, r"\bPRICE BASIS:\s*(?:CIF|CFR|FOB|CPT|FCA|EXW|DAP|DDP)\s+(.{2,60}?)\s+PAYMENT TERM",
+                               ["transport.incoterm_place"]))
+        fields.extend(_capture(row, r"^VESSEL:\s*(.{2,55}?)\s+([A-Z0-9-]*\d[A-Z0-9-]*)\s+SHIPPED ON BOARD\b",
+                               ["transport.vessel","transport.voyage"]))
+    return fields
+
+
+def _scan_details(path, index, lines, kind):
+    """A small second read of unclear identifiers. Do not substitute characters by rule."""
+    fields = []
+    budget = 5
+    if kind == "TRANSPORT_DOCUMENT":
+        # Stacked exporter, consignee and notify panels beside a separate routing column.
+        left = [w for row in lines for w in row if w.x < .52]
+        top = next((w for w in left if re.search("SHIPPER.*EXPORTER",w.text,re.I)),None)
+        bottom = next((w for w in left if w.text.upper()=="PRE-CARRIAGE"),None)
+        if top and bottom and .12 < bottom.y-top.y < .40:
+            panel = visual_rows(read_scan_region(path, index, (.035,top.box[1]-.02,.53,bottom.box[1]-.003)))
+            for pos, part in enumerate(panel):
+                if part[0].y >= top.y-.004:
+                    if part[0].y <= top.y+.005:
+                        panel[pos] = [w for w in next(line for line in lines if top in line) if w.x<.52]
+                    break
+            parties = _bill_parties(panel)
+            fields.extend(parties)
+            if any(c.key=="party.consignee" for c in parties) and any(w.text.endswith("**") for w in left):
+                for row in lines:
+                    fields.extend(_capture(row, r"\*{2}\s*TAX ID:\s*(\d{10}(?:-\d{3})?)\b", ["party.consignee.tax_code"]))
+            budget -= 1
+        receipt = next((w for w in left if w.text.upper()=="RECEIPT"), None)
+        if bottom and receipt and abs(receipt.y-bottom.y)<.01 and receipt.x>.25:
+            # Horizontal grid lines often split 'PORT OF' from 'LOADING'.
+            region = read_scan_region(path, index, (receipt.x-.21,bottom.y,receipt.x+.13,bottom.y+.087))
+            block = visual_rows(region)
+            budget -= 1
+            for label, candidates in zip(block, block[1:]):
+                if not re.search(r"\bPORT OF LOADING\b", " ".join(w.text for w in label), re.I):
+                    continue
+                values = [w for w in candidates if w.x >= receipt.x-.08]
+                fields.extend(_capture(values, r"^([A-Z][A-Z .'-]+,?\s+[A-Z]{2,3})$", ["transport.loading_port"]))
+    for i, row in enumerate(lines):
+        text = " ".join(w.text for w in row)
+        if not budget:
+            break
+        if kind == "TRANSPORT_DOCUMENT" and re.search(r"OF LADING NO\.?\s*$", text, re.I):
+            # The booking and B/L columns are close enough that sparse OCR can concatenate them.
+            y = row[-1].box[1]
+            if y < .35 and row[-1].x > .65:
+                region = read_scan_region(path, index, (.54, y-.020, .96, y+.035))
+                budget -= 1
+                block = visual_rows(region)
+                for title, values in zip(block, block[1:]):
+                    if not re.search(r"BOOKING NO.*BILL OF LADING NO", " ".join(w.text for w in title), re.I):
+                        continue
+                    result = _capture(values, r"(?:^|\s)(\d{6,18})\s+([A-Z]{4}\d(?:\s*\d){5,16})$",
+                                      ["transport.booking_no", "transport.waybill_no"])
+                    if result:
+                        number = result[1].text.replace(" ", "")
+                        fields.extend((result[0], replace(result[1], text=number)))
+        if len(row)<2 or not budget:
+            continue
+        # Punctuation before a seal can be confused with a leading digit.
+        seal = (kind == "TRANSPORT_DOCUMENT" and re.fullmatch(r"[A-Z]{3}U\d{7}", row[0].text)
+                and re.fullmatch(r"[A-Z0-9-]{5,18}", row[1].text))
+        voyage = (kind in {"COMMERCIAL_INVOICE", "PACKING_LIST", "SALES_CONTRACT_PO"}
+                  and re.match(r"^VESSEL(?: NAME)?\s*:", text, re.I)
+                  and re.fullmatch(r"[A-Z0-9-]{3,12}", row[-1].text) and re.search(r"\d", row[-1].text))
+        if not seal and not voyage:
+            continue
+        j = 1 if seal else -1
+        old = row[j]
+        if old.confidence is None or old.confidence >= .6:
+            continue
+        x,y,right,bottom = old.box
+        h = bottom-y
+        read = read_scan_region(path, index, (x-h*.5,y-h*.27,right+h*.6,bottom+h*.27), single=True)
+        budget -= 1
+        if len(read)!=1 or read[0].confidence < .8:
+            continue
+        word = read[0]
+        if seal and re.fullmatch(r"/[A-Z0-9-]{5,18}", word.text) and word.text[1:] == old.text[1:]:
+            row[j] = word
+        if (voyage and re.fullmatch(r"[A-Z0-9-]{3,12}",word.text)
+                and len(word.text)==len(old.text) and sum(a!=b for a,b in zip(word.text,old.text))==1):
+            # Preserve uncertainty when the two reads disagree.
+            fields.append(BundleCell("transport.voyage", word.text, list(word.box), old.confidence))
+    return fields
+
+
+def _bill_parties(lines):
+    """Stacked party panels on ocean bills. Exclude the neighbouring booking and routing columns."""
+    fields = []
+    labels = {"SHIPPER":"shipper", "CONSIGNEE":"consignee", "NOTIFY PARTY":"notify"}
+    for i, row in enumerate(lines):
+        label = " ".join(w.text for w in row)
+        match = re.match(r"^[^A-Z]*(SHIPPER|CONSIGNEE|NOTIFY PARTY)(?:[V/J]EXPORTER)?\s*\(COMPLETE NAME", label, re.I)
+        if not match:
+            continue
+        key = "party." + labels[match[1].upper()]
+        names, address = [], []
+        for part in lines[i+1:i+10]:
+            value = " ".join(w.text for w in part)
+            if re.search(r"\b(?:PRE-CARRIAGE|SHIPPER|CONSIGNEE|NOTIFY PARTY|PLACE OF RECEIPT)\b", value, re.I):
+                break
+            if re.match(r"^PHONE\s*:", value, re.I):
+                fields.extend(_capture(part,r"^PHONE:\s*([+\d][\d ()-]+\d)",[key+".phone"]))
+                break
+            if re.search(r"COMPLETE NAME|^\W+$|^FORWARDING AGENT",value,re.I):
+                continue
+            if not names and re.match(r"^[^A-Z]|^ALSO NOTIFY",value,re.I):
+                continue
+            if not names or re.fullmatch(r"(?:CO[., ]*)?(?:LTD|LLC|INC)?[., ]*(?:\([A-Z ]+\))?",value,re.I):
+                names.extend(part)
+            elif len(address)<4 and (address or re.search(r"\d|WARD|STREET|QUARTER|NVOCC FOR|INDUSTRIAL|CITY",value,re.I)):
+                address.append(part)
+            else:
+                break
+        if not names or not any(re.search(r"\b(?:LTD|LLC|LIMITED|INC|CORP)\b",w.text,re.I) for w in names):
+            continue
+        fields.append(BundleCell.from_words(key,names))
+        if address:
+            cell = BundleCell.from_words(key+".address",[w for part in address for w in part])
+            fields.append(replace(cell,text=cell.text.rstrip("*")))
     return fields
 
 
@@ -164,8 +328,22 @@ def _carriage(lines, kind):
                                        ["transport.package_unit", "transport.volume_cbm", "transport.volume_unit"],
                                        locale="period_decimal"))
         if kind == "TRANSPORT_DOCUMENT":
+            if "COUNTRY OF ORIGIN OF GOODS" in text.upper() and i+1<len(lines):
+                fields.extend(_capture(lines[i+1], r"^([A-Z]{2,3})$", ["transport.origin_country_code"]))
+            if "PLACE OF RECEIPT" in text.upper() and i+1<len(lines):
+                fields.extend(_capture(lines[i+1], r"^([A-Z][A-Z .,'-]{2,45})$", ["transport.receipt_place"]))
+            if "PLACE OF DELIVERY" in text.upper():
+                for below in lines[i+1:i+3]:
+                    fields.extend(_capture(below,r"\b(TERMINAL [A-Z .'-]+?)\s+\+{1,3}\s+(?:FCL|LCL)\b",["transport.delivery_place"]))
+            if re.fullmatch(r"DATED\s*:?",text,re.I) and i+1<len(lines):
+                fields.extend(_capture(lines[i+1],r"^(\d{1,2} [A-Z]{3} \d{4})$",["document.issue_date"]))
             fields.extend(_capture(row, r"^VESSEL:\s*(.+?)(?:\s+ORIGINAL\b|\s+VOYAGE:|$)", ["transport.vessel"]))
             fields.extend(_capture(row, r"^VOYAGE:\s*(\w+)", ["transport.voyage"]))
+        if (kind in {"DELIVERY_ORDER","TRANSPORT_DOCUMENT"} and re.search(r"\*{2}\s*TAX ID:", text, re.I)
+                and any("CONSIGNEE" in w.text.upper() for line in lines[:30] for w in line)):
+            fields.extend(_capture(row, r"\bTAX ID:\s*(\d{10}(?:-\d{3})?)\b", ["party.consignee.tax_code"]))
+            if i+1<len(lines):
+                fields.extend(_capture(lines[i+1], r"^TEL:\s*(\+?[\d ()-]{6,22}\d)$", ["party.consignee.phone"]))
         if kind == "DELIVERY_ORDER":
             if re.search(r"consignee.{0,60}\*{2}|\*{2}\s*TAX ID:", text, re.I):
                 fields.extend(_capture(row, r"\bTAX ID:\s*(\d{10}(?:-\d{3})?)\b", ["party.consignee.tax_code"]))
@@ -180,6 +358,58 @@ def _carriage(lines, kind):
     return fields
 
 
+def _combined_transport(lines):
+    """Read the numbered panels on a port-to-port B/L."""
+    text = [" ".join(word.text for word in row) for row in lines]
+    if not any(re.search(r"PORT TO PORT OR COMBINED TRANSPORT BILL OF LADING", v,re.I) for v in text[:20]):
+        return [], []
+    cells, containers = [], []
+    for i, (row,value) in enumerate(zip(lines,text)):
+        below = lines[i+1:i+4]
+        if "BOOKING NO" in value.upper() and "BILL OF LADING NO" in value.upper() and below:
+            cells.extend(_capture(below[0],r"(\d{7,18})\s+([A-Z]{4}\d{7,18})\b",
+                                  ["transport.booking_no","transport.waybill_no"]))
+        if re.search(r"\bCOUNTRY OF ORIGIN\b",value,re.I) and below:
+            cells.extend(_capture(below[0],r"^([A-Z]{2,3})$",["transport.origin_country_code"]))
+        if "PLACE OF RECEIPT" in value.upper() and below:
+            cells.extend(_capture(below[0],r"^([A-Z][A-Z .'-]+,\s*[A-Z]{2,3},\s*[A-Z]{2,3})$",
+                                  ["transport.receipt_place"]))
+        if "PORT OF LOADING" in value.upper():
+            for following in below[:2]:
+                cells.extend(_capture(following,r"^([A-Z][A-Z .'-]+,\s*[A-Z]{2,3})$",
+                                      ["transport.loading_port"]))
+        if "PORT OF DISCHARGE" in value.upper() and below:
+            cells.extend(_capture(below[0],r"^([A-Z][A-Z .-]+\([A-Z0-9-]+\))\s+(.+?)\s+#+",
+                                  ["transport.discharge_port","transport.delivery_place"]))
+        cells.extend(_capture(row,r"\bDATE\s*LADEN\s*ON\s*BOARD\s*:?\s*(\d{1,2} [A-Z]{3} \d{4})",
+                              ["transport.on_board_date"]))
+        for label, role in (("Shipper","shipper"),("Consignee","consignee"),("Notify Party","notify")):
+            if not re.match(rf"^[^A-Z]+{label} Insert Name",value,re.I):
+                continue
+            left = [(w for w in part if w.x < .54) for part in below]
+            panel = [list(part) for part in left]
+            for k,part in enumerate(panel):
+                line = " ".join(w.text for w in part)
+                if re.fullmatch(r"TO ORDER OF SHIPPER",line,re.I) or re.search(
+                        r"\b(?:INC|LTD|LIMITED|LLC|CORP)\.?$",line,re.I):
+                    key = f"party.{role}"
+                    cells.append(BundleCell.from_words(key,part))
+                    addr = [w for group in panel[k+1:] for w in group]
+                    if addr and role != "consignee":
+                        cells.append(BundleCell.from_words(key+".address",addr))
+                    break
+        # The repeated equipment line gives the complete per-container values.
+        equipment = _capture(row, r"\b([A-Z]{3}U\d{7})\s+/([A-Z0-9-]{5,18})\s+"
+                             r"(\d+)\s+(BUNDLES|CARTONS|PALLETS|PACKAGES)\b.*?/"
+                             r"(?:20|40|45)[A-Z]{2}/([\d.]+)\s*(KGS?|KGM)\D{0,6}([\d.]+)\s*(CBM)\b",
+                             ["line.container_no","line.seal_no","line.package_count","line.package_unit",
+                              "line.gross_weight","line.gross_weight_unit","line.volume","line.volume_unit"],
+                             locale="period_decimal")
+        if equipment:
+            containers.append(equipment)
+    return cells, containers
+
+
 def _bill_measurements(lines):
     """Measurements under the B/L cargo headings, not a shipment-level total."""
     start = next((i for i, row in enumerate(lines) if re.search(
@@ -187,7 +417,7 @@ def _bill_measurements(lines):
     if start is None:
         return []
     groups = []
-    for row in lines[start+1:]:
+    for i, row in enumerate(lines[start+1:], start+1):
         text = " ".join(w.text for w in row)
         if re.search(r"\b(?:TOTAL|FREIGHT|NOTICE|SIGNED)\b", text, re.I):
             break
@@ -195,6 +425,15 @@ def _bill_measurements(lines):
                          ["line.gross_weight", "line.gross_weight_unit", "line.volume", "line.volume_unit"],
                          locale="period_decimal")
         if cells:
+            # An explicitly labelled HS belongs to the preceding description only.
+            for detail in lines[i+1:i+4]:
+                value = " ".join(w.text for w in detail)
+                if re.search(r"\b(?:TOTAL|FREIGHT|NOTICE)\b|\d\s*(?:KGS?|KGM)\b",value,re.I):
+                    break
+                hs = _capture(detail,r"\bHS\s+CODE:\s*(\d{4}(?:[. ]?\d){2,8})\b",["line.hs_code"])
+                if hs:
+                    cells.extend(hs)
+                    break
             groups.append(cells)
     return groups if len(groups) > 1 else []
 
@@ -293,6 +532,8 @@ def _from_cell(cell, page, kind, index):
             except ValueError:
                 normalized = None
     verified = (cell.confidence is None or cell.confidence >= .80) and normalized is not None
+    if cell.confidence is not None and cell.key.endswith("waybill_no") and re.match(r"^[0O]{1,3}[A-Z]+\d", cell.text, re.I):
+        verified = False
     return ExtractedRow(cell.key, cell.text, normalized, cell.unit or unit, page, list(cell.box), None,
                         cell.confidence, "TEXT_LAYER" if cell.confidence is None else "IMAGE", verified,
                         "UNREVIEWED" if verified else "NEEDS_REVIEW", is_critical(cell.key), line_index=index,
@@ -300,18 +541,27 @@ def _from_cell(cell, page, kind, index):
                         evidence_state="FACT_VERIFIED" if verified else "EVIDENCE_LOCATED")
 
 
-def repair_wood_page(rows, words: tuple[Word, ...], page: int, kind: str):
+def repair_wood_page(rows, words: tuple[Word, ...], page: int, kind: str, *, scan_path=None):
     """Reconcile only unreviewed extraction candidates, before persistence."""
     if not words:
         return rows
     lines = visual_rows(words)
     text = "\n".join(" ".join(w.text for w in line) for line in lines)
     cells, groups = [], []
-    if kind == "EXPORT_DECLARATION" and "出口货物报关单" in text:
+    supplemental = []
+    if scan_path and kind in {"TRANSPORT_DOCUMENT","COMMERCIAL_INVOICE","PACKING_LIST","SALES_CONTRACT_PO"}:
+        supplemental = _scan_details(scan_path,page-1,lines,kind)
+    from .specialized_forms import supervision_cells
+    supervision = supervision_cells(lines) if "CONTAINER" in text.upper() else []
+    if supervision:
+        cells = supervision
+    elif kind == "EXPORT_DECLARATION" and "出口货物报关单" in text:
         cells = _cn_export(lines)
-    elif kind in {"SALES_CONTRACT_PO", "COMMERCIAL_INVOICE"}:
-        cells = commercial_cells(words, kind)
-    elif re.search(r"khối lượng cả bì|kiểm dịch thực vật|chủ gỗ nhập khẩ|thông tin chi tiết gỗ", text, re.I):
+    elif kind in {"SALES_CONTRACT_PO", "COMMERCIAL_INVOICE", "PACKING_LIST"}:
+        cells = _trade_headers(lines, kind)
+        if kind != "PACKING_LIST":
+            cells.extend(commercial_cells(words, kind))
+    elif re.search(r"khối lượng cả bì|kiểm dịch thực vật|chủ gỗ nhập khẩ|thông tin chi tiết gỗ|xác nhận của cơ quan kiểm dịch", text, re.I):
         cells = _wood_form(lines)
         if any(c.key == "transport.goods_quantity" for c in cells) and "Khối lượng:" in text and "Khối lượng cả bì:" not in text:
             rows = [r for r in rows if r.field_key not in ("transport.gross_weight_kg", "transport.gross_weight_unit")]
@@ -319,7 +569,11 @@ def repair_wood_page(rows, words: tuple[Word, ...], page: int, kind: str):
         cells = _phyto(lines)
     elif kind in {"TRANSPORT_DOCUMENT", "ARRIVAL_NOTICE", "DELIVERY_ORDER"}:
         cells = _carriage(lines, kind)
-        groups = _container_details(lines, dict(container_pairs(words)))
+        combined, equipment = _combined_transport(lines) if kind == "TRANSPORT_DOCUMENT" else ([], [])
+        cells.extend(combined)
+        if kind == "TRANSPORT_DOCUMENT" and not scan_path:
+            cells.extend(_bill_parties(lines))
+        groups = equipment or _container_details(lines, dict(container_pairs(words)))
         if groups:
             for key, field in (("transport.container_no", 0), ("transport.seal_no", 1)):
                 parts = [item[field] for item in groups]
@@ -345,6 +599,7 @@ def repair_wood_page(rows, words: tuple[Word, ...], page: int, kind: str):
                             cells.append(BundleCell(c.key, c.text, c.box, c.confidence, n, c.unit, c.locale))
         if kind == "DELIVERY_ORDER" and re.search(r"(FCL|LCL)\s*/\s*(FCL|LCL)", text):
             rows = [r for r in rows if not (r.field_key == "transport.invoice_terms" and r.raw_value in {"FCL","LCL"})]
+    cells.extend(supplemental)
     if not cells and not groups:
         return rows
     existing = sorted({r.line_index for r in rows if r.line_index is not None})
@@ -379,6 +634,9 @@ def repair_wood_page(rows, words: tuple[Word, ...], page: int, kind: str):
             row.container_no = next((key for key, idx in by_id.items() if idx == index and re.fullmatch(r"[A-Z]{4}\d{7}", key or "")), None)
         replacements.setdefault((row.field_key, index), {})[row.raw_value] = row
     unique = {key: next(iter(values.values())) for key, values in replacements.items() if len(values) == 1}
+    protected = {(r.field_key,r.line_index) for r in rows if r.review_status in {"EDITED","CONFIRMED"}}
+    for key in protected:
+        unique.pop(key,None)
     return [r for r in rows if (r.field_key, r.line_index) not in unique] + list(unique.values())
 
 

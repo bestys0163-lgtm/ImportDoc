@@ -11,5 +11,3 @@ services:
         value: offline
       - key: IMPORTDOC_ACCESS_CODE
         sync: false
-      - key: RENDER_MAX_PARALLEL_DOCUMENTS
-        value: "2"

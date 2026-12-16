@@ -214,36 +214,47 @@ def _decrypt_archive(encrypted: Path, package: Path, encryption_key: str) -> Non
 
 
 def _resume_upload(db: sqlite3.Connection, root: Path, pending: dict) -> None:
-    """Requeue a failed upload whose exact original is already in the restored archive."""
-    sid, did, original = (pending[key] for key in ("shipment_id", "document_id", "source_id"))
-    if not all(type(n) is int and n > 0 for n in (sid, did, original)):
+    """Requeue an untouched upload from an archived copy or an authenticated PDF."""
+    sid, did = pending["shipment_id"], pending["document_id"]
+    if not all(type(n) is int and n > 0 for n in (sid, did)):
         raise ValueError("Invalid pending upload identifiers")
     if db.execute("SELECT 1 FROM shipments WHERE id=? OR code=?", (sid, pending["code"])).fetchone():
         return
     if db.execute("SELECT 1 FROM documents WHERE id=?", (did,)).fetchone():
         raise ValueError("Pending upload would replace another document")
-    row = db.execute("SELECT storage_path FROM documents WHERE id=?", (original,)).fetchone()
-    if not row:
-        raise ValueError("Missing original attachment")
-    source = Path(row[0]).resolve()
     parent = (root / "storage" / "files").resolve()
-    target = parent / str(sid) / str(did) / ("original" + source.suffix)
-    if (not source.is_relative_to(parent) or not parent.is_relative_to(root)
-            or not target.resolve().is_relative_to(parent) or _digest(source) != pending["sha256"]):
+    if "original_base64" in pending:
+        attachment = base64.b64decode(pending["original_base64"], validate=True)
+        filename, ext = pending["filename"], ".pdf"
+        pages, text_layer = pending["page_count"], pending["has_text_layer"]
+        if (not attachment.startswith(b"%PDF-") or len(attachment) > 8 * 1024 * 1024
+                or not re.fullmatch(r"[^/\\\x00]+\.pdf", filename, re.I)
+                or type(pages) is not int or pages < 1 or type(text_layer) is not bool):
+            raise ValueError("Invalid archived PDF")
+    else:
+        row = db.execute("""SELECT storage_path,filename,file_ext,page_count,has_text_layer
+                            FROM documents WHERE id=?""", (pending["source_id"],)).fetchone()
+        if not row or not Path(row[0]).resolve().is_relative_to(parent) or not parent.is_relative_to(root):
+            raise ValueError("Missing or invalid original attachment")
+        source, filename, ext, pages, text_layer = row
+        attachment = Path(source).read_bytes()
+    target = parent / str(sid) / str(did) / ("original" + ext)
+    if (not parent.is_relative_to(root) or not target.resolve().is_relative_to(parent)
+            or hashlib.sha256(attachment).hexdigest() != pending["sha256"]):
         raise ValueError("Pending upload does not match the archived original")
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() and _digest(target) != pending["sha256"]:
         raise ValueError("Conflicting upload on disk")
     if not target.exists():
         with target.open("xb") as output:
-            output.write(source.read_bytes())
+            output.write(attachment)
     with db:
         db.execute("INSERT INTO shipments (id,code,customer_name,status,created_at) VALUES (?,?,?,'PROCESSING',?)",
                    (sid, pending["code"], pending.get("customer_name"), pending["created_at"]))
         db.execute("""INSERT INTO documents
             (id,shipment_id,filename,file_ext,storage_path,checksum,status,page_count,has_text_layer,created_at)
-            SELECT ?,?,filename,file_ext,?,checksum,'UPLOADED',page_count,has_text_layer,?
-            FROM documents WHERE id=?""", (did, sid, str(target), pending["document_created_at"], original))
+            VALUES (?,?,?,?,?,?,'UPLOADED',?,?,?)""",
+            (did, sid, filename, ext, str(target), pending["sha256"], pages, text_layer, pending["document_created_at"]))
         job = json.dumps({"shipment_id": sid, "document_ids": [did], "force": False})
         db.execute("""INSERT INTO jobs (kind,payload,status,attempts,document_total,document_done,
                         idempotency_key,created_at,updated_at)
@@ -254,17 +265,25 @@ def _resume_upload(db: sqlite3.Connection, root: Path, pending: dict) -> None:
                    (str(did), json.dumps({"previous_error": pending.get("error")})))
 
 
-def _load_reference_pack(path: Path, root: Path, password: str) -> None:
-    """Optional private, exact-page evidence. Key rotation must not prevent regular OCR."""
-    from cryptography.exceptions import InvalidTag
+def _open_pack(path: Path, password: str, context: bytes) -> list[dict]:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     if not password or path.is_symlink() or not path.is_file() or path.stat().st_size > 8*1024*1024:
-        return
+        raise ValueError("Invalid private archive")
+    blob = path.read_bytes()
+    key = hashlib.scrypt(password.encode(), salt=blob[:16], n=32768, r=8, p=1, dklen=32, maxmem=64*1024*1024)
+    records = json.loads(AESGCM(key).decrypt(blob[16:28], blob[28:], context))
+    if not isinstance(records, list) or not all(isinstance(record, dict) for record in records):
+        raise ValueError("Invalid private archive records")
+    return records
+
+
+def _load_reference_pack(path: Path, root: Path, password: str) -> None:
+    """Optional private, exact-page evidence. Key rotation must not prevent regular OCR."""
+    from cryptography.exceptions import InvalidTag
+
     try:
-        blob = path.read_bytes()
-        key = hashlib.scrypt(password.encode(), salt=blob[:16], n=32768, r=8, p=1, dklen=32, maxmem=64*1024*1024)
-        profiles = json.loads(AESGCM(key).decrypt(blob[16:28], blob[28:], b"importdoc-reference-pages-v1"))
+        profiles = _open_pack(path, password, b"importdoc-reference-pages-v1")
         directory = root / "reference-pages"
         directory.mkdir(exist_ok=True, mode=0o700)
         for profile in profiles:
@@ -298,7 +317,8 @@ def restore_configured_shipment(settings: Settings) -> None:
     source = f"github:{repository}/{ARCHIVE_NAME}"
     with closing(sqlite3.connect(database, timeout=30)) as db:
         pending_source = source + "/pending-v1"
-        if _already_restored(db, source) and _already_restored(db, pending_source):
+        recovery_source = source + "/recovery-v1"
+        if all(_already_restored(db, marker) for marker in (source, pending_source, recovery_source)):
             return
         with tempfile.TemporaryDirectory(prefix=".importdoc-archive-", dir=root) as directory:
             stage = Path(directory)
@@ -318,3 +338,19 @@ def restore_configured_shipment(settings: Settings) -> None:
                     db.execute("""INSERT INTO audit_events (entity,entity_id,action,actor,payload,created_at)
                                   VALUES ('shipment',?,?,'system',?,CURRENT_TIMESTAMP)""",
                                (str(data["shipment_id"]), RESTORED_ACTION, json.dumps({"source":pending_source})))
+            recovery = encrypted.parent / "recovery-v1.aesgcm"
+            if recovery.is_file() and not _already_restored(db, recovery_source):
+                from cryptography.exceptions import InvalidTag
+
+                password = os.environ.get("IMPORTDOC_RECOVERY_PASSWORD") or settings.access_code.get_secret_value()
+                try:
+                    uploads = _open_pack(recovery, password, b"importdoc-recovery-v1")
+                except (InvalidTag, OSError, ValueError):
+                    log.error("Could not unlock optional upload recovery. Check IMPORTDOC_RECOVERY_PASSWORD.")
+                    return
+                for upload in uploads:
+                    _resume_upload(db, root, upload)
+                with db:
+                    db.execute("""INSERT INTO audit_events (entity,entity_id,action,actor,payload,created_at)
+                                  VALUES ('archive',?,?,'system',?,CURRENT_TIMESTAMP)""",
+                               (recovery.name, RESTORED_ACTION, json.dumps({"source": recovery_source})))

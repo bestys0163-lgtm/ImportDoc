@@ -40,11 +40,15 @@ async def first_difference(doc: Document, other: Document) -> str | None:
             asyncio.to_thread(parse_document, Path(other.storage_path)),
         )
     except Exception:
-        return None
+        return "không đọc được nội dung để xác nhận tệp trùng"
     if pa["ext"] in PDF_EXT and pb["ext"] in PDF_EXT:
+        if not _tokens(" ".join(pa["pages"])) or not _tokens(" ".join(pb["pages"])):
+            return "thiếu lớp văn bản ở ít nhất một tệp"
+        if len(pa["pages"]) != len(pb["pages"]):
+            return "số trang khác nhau"
         return difference_between(pa["pages"], pb["pages"])
     if pa["ext"] in EXCEL_EXT and pb["ext"] in EXCEL_EXT:
         flat_a = [" ".join(str(c) for c in row if c not in (None, "")) for row in (pa["grid"]["sheets"][0]["rows"] or [])]
         flat_b = [" ".join(str(c) for c in row if c not in (None, "")) for row in (pb["grid"]["sheets"][0]["rows"] or [])]
         return difference_between(flat_a, flat_b)
-    return None
+    return "không đủ nội dung cùng định dạng để xác nhận tệp trùng"

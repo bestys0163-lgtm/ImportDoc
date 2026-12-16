@@ -30,6 +30,7 @@ REFERENCE_FIELDS = (
     FieldSpec("reference.contract_no", "Số hợp đồng tham chiếu", "text"),
     FieldSpec("reference.origin_no", "Số C/O tham chiếu", "text"),
     FieldSpec("reference.po_no", "Số đơn đặt hàng", "text"),
+    FieldSpec("reference.customs_declaration_no", "Số tờ khai tham chiếu", "text"),
 )
 
 TRANSPORT_FIELDS = (
@@ -186,6 +187,20 @@ INSURANCE_FIELDS = (
 )
 COMPLIANCE_FIELDS = (
     FieldSpec("compliance.scope", "Phạm vi chuyên ngành ghi trên chứng từ", "text"),
+    FieldSpec("compliance.supervising_customs_office", "Chi cục hải quan giám sát", "text"),
+    FieldSpec("compliance.declaration_date", "Ngày tờ khai ghi trên danh sách", "text"),
+    FieldSpec("compliance.procedure", "Loại hình ghi trên danh sách", "text"),
+    FieldSpec("compliance.declaration_status", "Trạng thái tờ khai", "text"),
+    FieldSpec("compliance.channel", "Luồng tờ khai", "text"),
+    FieldSpec("compliance.cargo_management_no", "Số quản lý hàng hóa", "text"),
+    FieldSpec("line.scientific_name", "Tên khoa học", "text"),
+    FieldSpec("line.harvest_country", "Quốc gia nơi khai thác", "text"),
+    FieldSpec("line.timber_length", "Chiều dài gỗ ghi trên bảng kê", "decimal"),
+    FieldSpec("line.timber_width", "Chiều rộng gỗ ghi trên bảng kê", "decimal"),
+    FieldSpec("line.declared_weight", "Khối lượng chưa xác định loại", "decimal"),
+    FieldSpec("line.declared_weight_unit", "Đơn vị khối lượng ghi trên bảng kê", "unit"),
+    FieldSpec("timber.declared_weight", "Tổng khối lượng chưa xác định loại", "decimal"),
+    FieldSpec("timber.declared_weight_unit", "Đơn vị tổng khối lượng ghi trên bảng kê", "unit"),
 )
 
 EXTRACTABLE_FIELDS: dict[str, tuple[FieldSpec, ...]] = {

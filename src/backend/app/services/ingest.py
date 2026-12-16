@@ -5,7 +5,6 @@ import re
 from pathlib import Path
 
 import pymupdf as fitz
-import pdfplumber
 import xlrd
 from openpyxl import load_workbook
 
@@ -92,6 +91,8 @@ def render_pdf_page_png(path: Path, page_index: int, dpi: int = 150, max_bytes: 
 
 def extract_pdf_words(path: Path, page_index: int) -> list[dict]:
     """Word list with bounding boxes for a page, used for provenance."""
+    import pdfplumber
+
     with pdfplumber.open(str(path)) as pdf:
         if page_index < 0 or page_index >= len(pdf.pages):
             return []

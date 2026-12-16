@@ -9,7 +9,6 @@ from time import monotonic
 from typing import Any
 
 import pymupdf
-from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, DefaultAsyncHttpxClient
 
 from ..config import LLMSettings, parallel_limit
 
@@ -92,6 +91,8 @@ class LLMClient:
             self.client = None
             self.capability = "offline"
             return
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+
         self.client = AsyncOpenAI(
             api_key=settings.api_key,
             base_url=settings.base_url,
@@ -190,6 +191,8 @@ class LLMClient:
             return await self._complete_json(prompt, schema_name, schema, image_png, max_tokens, model_override)
 
     async def _complete_json(self, prompt, schema_name, schema, image_png, max_tokens, model_override) -> dict[str, Any]:
+        from openai import APIConnectionError, APIStatusError, APITimeoutError
+
         if self._gateway_error and monotonic() < self._gateway_blocked_until:
             raise LLMUnavailable(self._gateway_error)
         model = model_override or (self.settings.vision_model if image_png else self.settings.text_model)

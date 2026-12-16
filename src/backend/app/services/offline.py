@@ -30,8 +30,18 @@ def identify(text):
         return "PHYTOSANITARY_CERTIFICATE"
     if "BANG KE GO NHAP KHAU" in title:
         return "OTHER"
-    if re.search(r"\bSERVICE CONTRACT\b", title):
+    if re.search(r"\b(?:PORT TO PORT OR COMBINED TRANSPORT BILL OF LADING|BILL OF LADING NO\.?)\b", title) and (
+            "SHIPPER" in title and ("CONSIGNEE" in title or "BOOKING NO" in title)):
+        return "TRANSPORT_DOCUMENT"
+    if any(re.fullmatch(r"SERVICE CONTRACT(?:\s+(?:NO\.?|NUMBER)\s*[:#-]?\s*\S+)?", folded(line))
+           for line in raw.splitlines()[:12]):
         return "SERVICE_CONTRACT"
+    if "发货明细" in title and ("材积" in title or "片数" in title):
+        return "PACKING_LIST"
+    if re.search(r"\(\s*m\s*[2²]\s*\)", title, re.I):
+        from .veneer_image import looks_like_veneer
+        if looks_like_veneer(raw):
+            return "PACKING_LIST"
     if "PURCHASING ORDER" in title or "采购订单" in title:
         return "SALES_CONTRACT_PO"
     # Combined workbooks often contain the invoice, packing list and contract in order.
@@ -92,11 +102,14 @@ def continuation(text, previous):
 
 def identify_grid(grid):
     from .local_extract import grid_text
+    from .specialized_forms import timber_sheets
     for sheet in grid["sheets"]:
         start = folded(grid_text({"sheets": [dict(sheet, rows=sheet["rows"][:45])]}))
         if sheet["name"].upper() == "TKN" or all(
                 anchor in start for anchor in ("SO TO KHAI", "NGUOI NHAP KHAU", "SO VAN DON")):
             return "CUSTOMS_DECLARATION_SCAN"
+    if timber_sheets(grid):
+        return "OTHER"
     types = [identify(grid_text({"sheets": [s]})) for s in grid["sheets"]]
     return next((kind for kind in types if kind != "OTHER"), "OTHER")
 
@@ -147,8 +160,10 @@ def parties(text):
                 if len(cells) > 1 and not inline and j >= len(columns):
                     break
                 value = columns[j] if j < len(columns) else ""
+                if role in {"CONSIGNEE","NOTIFY","SHIPPER"} and name:
+                    value = value.rstrip("*").strip()
                 folded_value = folded(value)
-                if _END.match(folded_value) or not value:
+                if _END.match(folded_value) or not value or value.startswith(("* ", "• ")):
                     break
                 if folded_value.startswith("ADD:") and name:
                     address.append(value.split(":",1)[1].strip())
@@ -159,7 +174,7 @@ def parties(text):
                         field = {"TAX ID":"tax_code", "MST":"tax_code", "PHONE":"phone", "TEL":"phone",
                                  "ADDRESS":"address", "DIA CHI":"address"}.get(folded(match[1]))
                         if field and match[2]:
-                            extra[field] = match[2]
+                            extra[field] = match[2].rstrip("*#")
                     continue
                 if ":" in value or re.match(r"^\d+[.)]\s", value):
                     break
@@ -168,7 +183,7 @@ def parties(text):
                 elif not address and re.fullmatch(r"(?:CO[., ]*)?(?:LTD|INC|LLC|LIMITED)\.?\s*(?:\([A-Z ]+\))?", value, re.I):
                     name += " " + value
                 elif len(address) < 3 and len(value) < 150 and (address or re.search(
-                        r"\d|STREET|ROAD|WARD|QUARTER|CITY|DISTRICT|INDUSTRIAL|BUILDING|LAND PLOT|KHU PHO", folded_value)):
+                        r"\d|STREET|ROAD|WARD|QUARTER|CITY|DISTRICT|INDUSTRIAL|BUILDING|LAND PLOT|KHU PHO|^NVOCC FOR ", folded_value)):
                     address.append(value)
                 else:
                     break
@@ -176,7 +191,7 @@ def parties(text):
                 extra.setdefault("address", " ".join(address))
             if name and not name.startswith("(") and len(name) <= 180 and (
                     _COMPANY.search(folded(name)) or (m and m[2] and len(name)>2)):
-                yield PartyOut(name=name, role=role, **extra)
+                yield PartyOut(name=name.rstrip(","), role=role, **extra)
                 seen.add(role)
 
 
@@ -511,6 +526,9 @@ def table_values(key, value):
 def spreadsheet_rows(grid, kind):
     """Keep original cell addresses even for repeated amounts, IDs and units."""
     from .extract import FIELD_TO_MODEL_ATTR, ExtractedRow, normalize_field_value
+    from .specialized_forms import timber_sheets, timber_sheet_rows
+    if sheets := timber_sheets(grid):
+        return timber_sheet_rows(sheets)
     keys = {attr:key for key,attr in FIELD_TO_MODEL_ATTR.items()}
     out, row_no, used = [], 0, set()
     for sheet in grid["sheets"]:

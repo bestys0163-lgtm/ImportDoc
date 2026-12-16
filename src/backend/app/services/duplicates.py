@@ -116,11 +116,14 @@ async def detect_duplicates(session: AsyncSession, doc: Document) -> None:
         try:
             difference = await first_difference(doc, other)
         except Exception:
-            difference = None
+            difference = "không đủ nội dung để xác nhận tệp trùng"
 
         newer, older = (doc, other) if doc.id > other.id else (other, doc)
         confidence = "HIGH" if (strong and not difference) else ("MEDIUM" if strong else "LOW")
-        older.status = "IS_DUPLICATE_OF"
+        # Matching reference numbers can identify related paperwork. Keep both
+        # sources available when their actual contents differ or cannot be compared.
+        if confidence == "HIGH":
+            older.status = "IS_DUPLICATE_OF"
         older.duplicate_of_id = newer.id
         older.version_note = (
             f"Trùng số {', '.join(f'{k}=' + ','.join(v) for k, v in doc_keys.items())} với {newer.filename}"

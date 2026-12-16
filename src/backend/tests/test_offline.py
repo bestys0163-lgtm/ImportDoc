@@ -3,6 +3,91 @@ from app.services.local_extract import LocalPage
 from app.services.extract import ExtractedRow
 from app.services.offline import located_rows
 from app.services.source_layout import Word
+from app.services.wood_layout import repair_wood_page
+
+
+def test_bill_classification_ignores_a_service_contract_reference():
+    text = """PORT TO PORT OR COMBINED TRANSPORT BILL OF LADING
+1. Shipper Insert Name Address and Phone/Fax | Booking No. | Bill of Lading No.
+TEST LLC | 00654321 | ABCD00654321
+SERVICE CONTRACT NUMBER SC12005
+2. Consignee Insert Name Address and Phone/Fax"""
+    assert identify(text) == "TRANSPORT_DOCUMENT"
+    assert identify("SERVICE CONTRACT\nNo.: 0517\nTerms of service") == "SERVICE_CONTRACT"
+
+
+def test_supervision_seal_is_attached_to_the_printed_container():
+    words = _printed_lines("DANH SÁCH CONTAINER", "ĐỦ ĐIỀU KIỆN QUA KHU VỰC GIÁM SÁT HẢI QUAN",
+                           "4. Số tờ khai: 000000012345", "Page 1", "XÁC NHẬN", "SỐ SEAL",
+                           "SỐ HIỆU", "HẢI QUAN", "(1)", "(2)", "(3)", "STT CONTAINER SEAL",
+                           "1 ABCU0000001 000038", "2 ABCU0000002 000039", "Ghi chú:")
+    data = {(r.field_key,r.line_index):r.raw_value for r in repair_wood_page([],words,1,"OTHER")}
+    assert data["reference.customs_declaration_no",None] == "000000012345"
+    assert data["line.container_no",1] == "ABCU0000001"
+    assert data["line.seal_no",2] == "000039"
+    assert ("transport.seal_no",None) not in data
+
+
+def test_timber_workbook_does_not_import_example_sheet():
+    basic = {"name":"Mẫu số 01", "rows":[["BẢNG KÊ GỖ NHẬP KHẨU"],["Số(1):","01/2026/BKGNK"],
+            ["1. Tên chủ gỗ(3):","TEST CO., LTD","MST/MSDN/CMND/CCCD(4):","0123456789"],
+            ["2. Địa chỉ(5):","01 Test Road"]]}
+    example = {"name":"Mẫu số 01 (2)","rows":[["BẢNG KÊ GỖ NHẬP KHẨU"],["Số(1):","...../BKGNK"],
+              ["1. Tên chủ gỗ(3):","OLD CO., LTD","MST/MSDN/CMND/CCCD(4):","9876543210"]]}
+    grid = {"sheets":[basic,example]}
+    fields = {r.field_key:r for r in spreadsheet_rows(grid,identify_grid(grid))}
+    assert fields["party.importer.tax_code"].raw_value == "0123456789"
+    assert fields["party.importer.tax_code"].cell_ref == "Mẫu số 01!D3"
+    assert fields["party.importer.address"].raw_value == "01 Test Road"
+
+
+def _printed_lines(*lines):
+    return tuple(Word(token, (x*.045, y*.045, x*.045+.04, y*.045+.012))
+                 for y,line in enumerate(lines,1) for x,token in enumerate(line.split()))
+
+
+def test_quarantine_registration_and_confirmation_are_distinct():
+    title = _printed_lines("000241", "GIẤY ĐĂNG KÝ KIỂM DỊCH THỰC VẬT", "2.Số lượng và loại bao bì: 14 kiện")
+    confirm = _printed_lines("Xác nhận của cơ quan Kiểm dịch", "Vào số số: 241/26/0201/ĐĐK , ngày 03 tháng 06 năm 2026")
+    base = {r.field_key:r.raw_value for r in repair_wood_page([], title, 1, "PHYTOSANITARY_CERTIFICATE")}
+    assert base["document.doc_number"] == "000241"
+    assert (base["transport.packages"],base["transport.package_unit"]) == ("14","kiện")
+    extra = {r.field_key:r.normalized_value for r in repair_wood_page([], confirm, 2, "OTHER")}
+    assert extra["document.doc_number"] == "241/26/0201/ĐĐK"
+    assert extra["document.issue_date"] == "2026-06-03"
+
+
+def test_numbered_contact_blocks_do_not_bleed_into_each_other():
+    rows = repair_wood_page([], _printed_lines(
+        "1. Tên chủ gỗ nhập khẩu A LLC MST/MSDN/CMND/CCCD 0012345678",
+        "2. Địa chỉ(5): 23 Hồ Chí Minh", "3. Số điện thoại 0123 000001 Địa chỉ E-mail: a@example.org",
+        "4. Tên chủ gỗ xuất khẩu B LTD", "5. Địa chỉ(5): 11 Export Road",
+        "6. Số điện thoại: Địa chỉ E-mail:"), 2, "OTHER")
+    values = {r.field_key:r.raw_value for r in rows}
+    assert values["party.importer.address"] == "23 Hồ Chí Minh"
+    assert values["party.importer.phone"] == "0123 000001"
+    assert values["party.exporter.address"] == "11 Export Road"
+    assert "party.exporter.phone" not in values
+
+
+def test_ocr_voyage_conflict_remains_reviewable(monkeypatch):
+    from dataclasses import replace
+    words = list(_printed_lines("VESSEL NAME: TEST SHIP A01N"))
+    words[-1] = replace(words[-1], confidence=.17)
+    monkeypatch.setattr("app.services.wood_layout.read_scan_region",
+                        lambda *a, **kw: (Word("401N",words[-1].box,.94),))
+    row, = repair_wood_page([], tuple(words), 1, "COMMERCIAL_INVOICE", scan_path="scan.pdf")
+    assert row.raw_value == "401N" and not row.grounding_verified and row.review_status == "NEEDS_REVIEW"
+    row.raw_value, row.review_status = "001N", "EDITED"
+    protected, = repair_wood_page([row],tuple(words),1,"COMMERCIAL_INVOICE",scan_path="scan.pdf")
+    assert protected.raw_value == "001N"
+
+
+def test_carriage_hs_must_be_printed_under_the_same_measurement():
+    words = _printed_lines("GROSS WEIGHT MEASUREMENT", "800KGS 3.45CBM", "HS CODE: 1234.56.7890",
+                           "950KGS 3.40CBM", "TOTAL", "HS CODE: 9999.99.9999")
+    rows = repair_wood_page([],words,1,"TRANSPORT_DOCUMENT")
+    assert [(r.line_index,r.raw_value) for r in rows if r.field_key=="line.hs_code"] == [(1,"1234.56.7890")]
 
 
 def test_combined_trade_document():

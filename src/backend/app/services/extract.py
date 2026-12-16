@@ -558,7 +558,30 @@ class ExtractionService:
                     bundle_layout = (source.words, [])
                 page_rows = await self._local_rows(source, specs, doc_type, header_only, path, pages, index)
                 from .wood_layout import repair_wood_page
-                page_rows = repair_wood_page(page_rows, source.words, index+1, doc_type)
+                if self.offline and source.scan and doc_type == "PACKING_LIST" and path.suffix.lower() in {
+                    ".jpg", ".jpeg", ".png",
+                }:
+                    from .veneer_image import read_veneer_image
+                    from .wood_layout import _from_cell
+
+                    veneer = await asyncio.to_thread(read_veneer_image,path,source.text)
+                    if veneer:
+                        header = next((w for w in source.words if w.y < .18 and
+                                       re.fullmatch(r"\(?m[2²]\)?", w.text, re.I)), None)
+                        if header:
+                            for cell in tuple(veneer):
+                                key = {"line.quantity":"line.unit","transport.goods_quantity":"transport.goods_unit"}.get(cell.key)
+                                if key:
+                                    veneer.append(BundleCell(key,header.text.strip("()"),list(header.box),
+                                                            header.confidence,cell.row))
+                        page_rows = [_from_cell(cell,index+1,doc_type,cell.row) for cell in veneer]
+                        rows = _merge_evidence(rows, page_rows)
+                        continue
+                if self.offline and source.scan:
+                    page_rows = await asyncio.to_thread(repair_wood_page, page_rows, source.words, index+1,
+                                                        doc_type, scan_path=path)
+                else:
+                    page_rows = repair_wood_page(page_rows, source.words, index+1, doc_type)
                 page_rows, _ = await asyncio.to_thread(apply_page_layout, page_rows, path, index, doc_type, bundle_layout)
                 rows = _merge_evidence(rows, page_rows)
                 continue
@@ -912,6 +935,10 @@ class ExtractionService:
             matches = [index for index in value_pages if index in quote_pages] or value_pages or quote_pages
             if len(matches) == 1:
                 index = matches[0]
+                if self.offline:
+                    # located_rows positions the value using the same words as
+                    # classification. Reopening the whole PDF here is redundant.
+                    return index in value_pages, None, index+1
                 if index not in page_geometry:
                     try:
                         words = PageWordIndex(extract_pdf_words(path, index))

@@ -4,6 +4,8 @@ set -eu
 export IMPORTDOC_LLM_PROVIDER=offline
 unset BIOTURING_API_KEY
 export OMP_THREAD_LIMIT=1
+export OPENBLAS_NUM_THREADS=1
+export MALLOC_ARENA_MAX=2
 
 if [ "${1:-}" = worker ]; then
     until curl -fsS http://127.0.0.1:8012/api/v1/health >/dev/null 2>&1; do
@@ -17,10 +19,8 @@ if [ -f /etc/secrets/importdoc-archive.json ]; then
     install -m 0400 -o www-data -g www-data /etc/secrets/importdoc-archive.json /run/importdoc/importdoc-archive.json
 fi
 
-# The first Render deployment pinned the shared worker limit to one.
-export MAX_PARALLEL_DOCUMENTS="${RENDER_MAX_PARALLEL_DOCUMENTS:-2}"
-export LLM_REQUEST_TIMEOUT_SECONDS="${LLM_REQUEST_TIMEOUT_SECONDS:-100}"
-export LLM_CLASSIFICATION_TIMEOUT_SECONDS="${LLM_CLASSIFICATION_TIMEOUT_SECONDS:-90}"
+# Keep a single rasterisation/OCR task in flight alongside nginx and the API.
+export MAX_PARALLEL_DOCUMENTS=1
 export DOCUMENT_EXTRACTION_SECONDS_PER_PAGE="${DOCUMENT_EXTRACTION_SECONDS_PER_PAGE:-120}"
 
 port=${PORT:-10000}

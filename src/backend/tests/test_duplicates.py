@@ -63,6 +63,23 @@ async def test_same_waybill_is_flagged_as_potential_version(db_session: AsyncSes
     await detect_duplicates(db_session, second)
     await db_session.commit()
     await db_session.refresh(first)
+    assert first.status == "EXTRACTED"
+    assert first.duplicate_of_id == second.id
+
+
+async def test_confirmed_content_match_still_marks_version(db_session: AsyncSession, monkeypatch):
+    async def same_content(*args):
+        return None
+
+    monkeypatch.setattr("app.services.ocr_diff.first_difference",same_content)
+    shipment = Shipment(code="identical-v1")
+    db_session.add(shipment)
+    await db_session.flush()
+    data = {"transport.waybill_no":"ABCD00123456"}
+    first = await _seed(db_session,shipment.id,"first.pdf",".pdf","TRANSPORT_DOCUMENT",data)
+    second = await _seed(db_session,shipment.id,"second.pdf",".pdf","TRANSPORT_DOCUMENT",data)
+    await db_session.commit()
+    await detect_duplicates(db_session,second)
     assert first.status == "IS_DUPLICATE_OF"
     assert first.duplicate_of_id == second.id
 

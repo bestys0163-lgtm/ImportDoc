@@ -93,6 +93,41 @@ def page_words(path: Path, page_index: int, *, allow_ocr: bool = True) -> tuple[
         return ()
 
 
+def read_scan_region(path: Path, index: int, box, *, single=False) -> tuple[Word, ...]:
+    """Re-read a small, labelled part of a scan without rasterising the full page again."""
+    if not shutil.which("tesseract"):
+        return ()
+    try:
+        with pymupdf.open(path) as pdf:
+            page = pdf[index]
+            width, height = page.rect.width, page.rect.height
+            rect = pymupdf.Rect(box[0]*width, box[1]*height, box[2]*width, box[3]*height) & page.rect
+            if rect.is_empty:
+                return ()
+            dpi = min(raster_dpi(page, 600, 4500), int(2200 * 72 / max(rect.width, rect.height)))
+            if dpi < 1:
+                return ()
+            pixels = page.get_pixmap(dpi=dpi, clip=rect, colorspace=pymupdf.csGRAY)
+        output = subprocess.run(
+            ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "7" if single else "6", "tsv"],
+            input=pixels.tobytes("png"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=5, check=True, env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+        )
+        words = []
+        for row in csv.DictReader(io.StringIO(output.stdout.decode("utf-8", "replace")),
+                                  delimiter="\t", quoting=csv.QUOTE_NONE):
+            text = (row.get("text") or "").strip()
+            if text:
+                x, y, w, h = (int(row[k]) for k in ("left", "top", "width", "height"))
+                x, y = pixels.x + x, pixels.y + y
+                sx, sy = 72 / (width * dpi), 72 / (height * dpi)
+                words.append(Word(text, (x*sx, y*sy, min(1, (x+w)*sx), min(1, (y+h)*sy)),
+                                  float(row["conf"]) / 100))
+        return tuple(words)
+    except (OSError, ValueError, RuntimeError, IndexError, subprocess.SubprocessError):
+        return ()
+
+
 def read_numeric_cell(path: Path, page_index: int, box: tuple[float, float, float, float]) -> Word | None:
     if not shutil.which("tesseract"):
         return None

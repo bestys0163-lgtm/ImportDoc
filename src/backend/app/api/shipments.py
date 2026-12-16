@@ -83,7 +83,9 @@ async def _duplicate_documents(session: AsyncSession, docs: list[Document]) -> d
                 version_actions.setdefault(doc.id, event.action)
     versions = [
         {"document_id": doc.id, "filename": doc.filename, "existing_filename": by_id[str(doc.duplicate_of_id)].filename}
-        for doc in docs if doc.status == "IS_DUPLICATE_OF" and str(doc.duplicate_of_id) in by_id
+        for doc in docs if (doc.status == "IS_DUPLICATE_OF" or
+                            (doc.status == "EXTRACTED" and version_actions.get(doc.id) == "POTENTIAL_DUPLICATE"))
+        and str(doc.duplicate_of_id) in by_id
         and version_actions.get(doc.id) != "DUPLICATE_RESOLVED"
     ]
     return {"ignored_uploads": list(uploads.values()), "possible_versions": versions}
