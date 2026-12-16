@@ -56,6 +56,10 @@ def _invoice_codes(value):
 
 def _tkn_excel(grid):
     sheet = next((s for s in grid["sheets"] if s["name"].upper() == "TKN"), None)
+    if sheet is None:
+        # A renamed worksheet is safe only after all six form anchors below match.
+        sheet = next((s for s in grid["sheets"] if len(s["rows"]) >= 45 and
+                      len(s["rows"][3]) >= 3 and _label(s["rows"][3][2]) == "số tờ khai"), None)
     if not sheet:
         return []
     cells = sheet["rows"]
@@ -131,7 +135,7 @@ def _tkn_excel(grid):
     read_goods_fields = set()
     read_goods(sheet)
     for goods_sheet in grid["sheets"]:
-        if goods_sheet["name"].upper() == "HANG":
+        if goods_sheet["name"].upper() in {"HANG", "HANG_NK"}:
             read_goods(goods_sheet)
 
     for index, row in enumerate(cells, 1):

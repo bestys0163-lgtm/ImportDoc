@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 
+export IMPORTDOC_LLM_PROVIDER=offline
+unset BIOTURING_API_KEY
+export OMP_THREAD_LIMIT=1
+
 if [ "${1:-}" = worker ]; then
     until curl -fsS http://127.0.0.1:8012/api/v1/health >/dev/null 2>&1; do
         sleep 1
@@ -8,7 +12,6 @@ if [ "${1:-}" = worker ]; then
     exec python -m app.worker
 fi
 
-: "${BIOTURING_API_KEY:?Set BIOTURING_API_KEY in Render}"
 if [ -f /etc/secrets/importdoc-archive.json ]; then
     install -d -m 0700 -o www-data -g www-data /run/importdoc
     install -m 0400 -o www-data -g www-data /etc/secrets/importdoc-archive.json /run/importdoc/importdoc-archive.json
@@ -19,28 +22,6 @@ export MAX_PARALLEL_DOCUMENTS="${RENDER_MAX_PARALLEL_DOCUMENTS:-2}"
 export LLM_REQUEST_TIMEOUT_SECONDS="${LLM_REQUEST_TIMEOUT_SECONDS:-100}"
 export LLM_CLASSIFICATION_TIMEOUT_SECONDS="${LLM_CLASSIFICATION_TIMEOUT_SECONDS:-90}"
 export DOCUMENT_EXTRACTION_SECONDS_PER_PAGE="${DOCUMENT_EXTRACTION_SECONDS_PER_PAGE:-120}"
-# Migrate the BioTuring defaults from the original Render setup to Agrilinks.
-agrilinks_url=https://llm.agrilinks.app/v1
-case "${BIOTURING_BASE_URL:-}" in
-    ""|https://hy-llm.bioturing.com/v1|https://hy-llm.bioturing.com/v1/)
-        export BIOTURING_BASE_URL="$agrilinks_url"
-        ;;
-esac
-
-if [ "${BIOTURING_BASE_URL%/}" = "$agrilinks_url" ]; then
-    agrilinks_model=bioturing/deepseek-v4.1-flash
-    case "${BIOTURING_TEXT_MODEL:-}" in
-        ""|sonya) export BIOTURING_TEXT_MODEL="$agrilinks_model" ;;
-    esac
-    case "${BIOTURING_VISION_MODEL:-}" in
-        ""|vision_sonya) export BIOTURING_VISION_MODEL="$agrilinks_model" ;;
-    esac
-    case "${BIOTURING_EXTRACT_MODEL:-}" in
-        ""|vision_sonya) export BIOTURING_EXTRACT_MODEL="$BIOTURING_VISION_MODEL" ;;
-    esac
-    printf 'ImportDoc AI gateway: Agrilinks (text=%s, vision=%s, extract=%s)\n' \
-        "$BIOTURING_TEXT_MODEL" "$BIOTURING_VISION_MODEL" "$BIOTURING_EXTRACT_MODEL"
-fi
 
 port=${PORT:-10000}
 case "$port" in

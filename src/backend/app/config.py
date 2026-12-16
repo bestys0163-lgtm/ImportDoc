@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, SecretStr
@@ -28,6 +28,7 @@ def parallel_limit() -> int:
 
 
 class LLMSettings(BaseModel):
+    provider: Literal["gateway", "ollama", "offline"] = "gateway"
     api_key: str
     base_url: str
     text_model: str
@@ -54,17 +55,27 @@ def _load_provider_block(config_path: Path) -> dict[str, Any]:
     return ((raw.get("providers") or {}).get("bioturing") or {})
 
 
-def load_settings(
-    config_path: Path | None = None,
-    environ: dict[str, str] | None = None,
-) -> Settings:
-    """Load settings from config.yml with environment-variable override.
-
-    Precedence: environment > config.yml. Fails fast when no API key is found so a
-    misconfigured deployment cannot silently run without AI extraction.
-    """
-    env = dict(os.environ if environ is None else environ)
-    path = config_path or Path(env.get("IMPORTDOC_CONFIG") or DEFAULT_CONFIG_PATH)
+def _llm_settings(env: dict[str, str], path: Path) -> LLMSettings:
+    provider = (env.get("IMPORTDOC_LLM_PROVIDER") or "gateway").strip().lower()
+    if provider == "offline":
+        return LLMSettings(provider="offline", api_key="", base_url="", text_model="text-layout",
+                           vision_model="tesseract", extract_model="offline-layout-v1")
+    if provider == "ollama":
+        url = (env.get("OLLAMA_BASE_URL") or "http://127.0.0.1:11434/v1").rstrip("/")
+        model = (env.get("OLLAMA_MODEL") or "qwen3.5:2b-q4_K_M").strip()
+        if url not in {f"http://{host}:11434/v1" for host in ("localhost", "127.0.0.1", "ollama", "host.docker.internal")}:
+            raise ValueError("OLLAMA_BASE_URL phải trỏ đến Ollama cục bộ trên cổng 11434.")
+        if not model or "cloud" in model.lower():
+            raise ValueError("OLLAMA_MODEL phải là mô hình cục bộ.")
+        return LLMSettings(
+            provider="ollama", api_key="ollama", base_url=url,
+            text_model=model, vision_model=model, extract_model=model,
+            max_tokens=3072,
+            request_timeout_seconds=float(env.get("LLM_REQUEST_TIMEOUT_SECONDS") or 360),
+            classification_timeout_seconds=float(env.get("LLM_CLASSIFICATION_TIMEOUT_SECONDS") or 360),
+        )
+    if provider != "gateway":
+        raise ValueError("IMPORTDOC_LLM_PROVIDER must be offline, gateway or ollama.")
     block = _load_provider_block(path)
 
     models = block.get("availableModels") or {}
@@ -84,6 +95,26 @@ def load_settings(
     if not base_url:
         raise ValueError("Missing BIOTURING_BASE_URL / providers.bioturing.baseUrl.")
 
+    return LLMSettings(
+        api_key=api_key,
+        base_url=base_url,
+        text_model=text_model,
+        vision_model=vision_model,
+        extract_model=env.get("BIOTURING_EXTRACT_MODEL") or vision_model,
+        max_tokens=int(env.get("MAX_TOKENS") or 32000),
+        request_timeout_seconds=float(env.get("LLM_REQUEST_TIMEOUT_SECONDS") or 300),
+        classification_timeout_seconds=float(env.get("LLM_CLASSIFICATION_TIMEOUT_SECONDS") or 45),
+    )
+
+
+def load_settings(
+    config_path: Path | None = None,
+    environ: dict[str, str] | None = None,
+) -> Settings:
+    """Load provider and application settings with environment overrides."""
+    env = dict(os.environ if environ is None else environ)
+    path = config_path or Path(env.get("IMPORTDOC_CONFIG") or DEFAULT_CONFIG_PATH)
+    llm = _llm_settings(env, path)
     data_dir = Path(env.get("DATA_DIR") or "data/storage")
     if not data_dir.is_absolute():
         data_dir = REPO_ROOT / data_dir
@@ -96,16 +127,7 @@ def load_settings(
             database_url = f"sqlite+aiosqlite:///{REPO_ROOT / db_path}"
 
     return Settings(
-        llm=LLMSettings(
-            api_key=api_key,
-            base_url=base_url,
-            text_model=text_model,
-            vision_model=vision_model,
-            extract_model=env.get("BIOTURING_EXTRACT_MODEL") or vision_model,
-            max_tokens=int(env.get("MAX_TOKENS") or 32000),
-            request_timeout_seconds=float(env.get("LLM_REQUEST_TIMEOUT_SECONDS") or 300),
-            classification_timeout_seconds=float(env.get("LLM_CLASSIFICATION_TIMEOUT_SECONDS") or 45),
-        ),
+        llm=llm,
         data_dir=data_dir,
         database_url=database_url,
         require_login=env.get("RENDER") == "true" or env.get("IMPORTDOC_REQUIRE_LOGIN") == "true",

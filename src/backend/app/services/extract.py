@@ -20,6 +20,8 @@ from .party_fields import redundant_party_addresses
 from .port_labels import PORT_KEYS, TRANSPORT_PORT_TYPES, read_commercial_ports, read_route_to, read_transport_ports
 from .ingest import extract_pdf_words, normalize_doc_type, render_pdf_page_png
 from .labeled_hs import HS_FIELD, HS_FIELDS, HS_TYPES, hs_digits, read_labeled_hs
+from .local_extract import LocalPage, classify_local, extract_local, grid_text, read_page, supported_rows
+from .local_chunks import chunks, locate_items
 from .page_router import build_page_manifests
 from .normalize import (
     infer_trade_locale,
@@ -256,11 +258,15 @@ def _grid_content(grid: dict, limit: int | None = None, ranges: dict | None = No
 class ExtractionService:
     def __init__(self, llm: LLMClient):
         self.llm = llm
+        self.local = getattr(llm, "local", False) is True
+        self.offline = getattr(llm, "offline", False) is True
 
     async def classify(
         self, filename: str, path: Path, has_text: bool, pages: list[str], grid: dict | None = None
     ) -> ClassificationOut:
         """Classify a whole file. Kept for Excel and single-page callers."""
+        if self.local:
+            return await classify_local(self.llm, grid_text(grid) if grid else "\n".join(pages), path)
         if grid is not None:
             raw = await self.llm.complete_json_validated(
                 render_prompt(CLASSIFY_PROMPT, filename=filename, content=_content_budget(_grid_content(grid), 6000)),
@@ -311,6 +317,25 @@ class ExtractionService:
             build_page_manifests,
             group_sections,
         )
+
+        if self.offline and grid is not None:
+            from .offline import identify_grid
+            return ClassificationOut(doc_type=identify_grid(grid))
+        if self.local and grid is None:
+            manifests = build_page_manifests(path, pages)
+            types, details = [], []
+            for manifest in manifests:
+                source = await asyncio.to_thread(read_page, path, manifest.index, manifest.text,
+                                                 manifest.strategy == STRATEGY_VISION)
+                result = await classify_local(self.llm, source.text, path, manifest.index)
+                if self.offline and result.doc_type == "OTHER" and types:
+                    from .offline import continuation
+                    result.doc_type = continuation(source.text, types[-1])
+                types.append(result.doc_type)
+                details.append(_page_details(result, source.text))
+            sections = group_sections(manifests, types, details)
+            dominant = next((kind for kind in types if kind != "OTHER"), "OTHER")
+            return ClassificationOut(doc_type=dominant, sections=[s.as_dict() for s in sections])
 
         if grid is not None or len(pages) <= 1:
             if grid is not None:
@@ -437,6 +462,12 @@ class ExtractionService:
         specs = fields_for(doc_type)
         metadata_only = doc_type in DOCUMENT_LEVEL_ONLY
         if grid is not None:
+            if self.offline:
+                from .offline import spreadsheet_rows
+                return await asyncio.to_thread(spreadsheet_rows, grid, doc_type)
+            if self.local:
+                source = LocalPage(grid_text(grid))
+                return await self._local_rows(source, specs, doc_type, metadata_only, path, pages, 0, grid)
             content = _grid_content(grid)
             result = await self.llm.complete_json_validated(
                 render_prompt(EXCEL_EXTRACT_PROMPT, doc_type=doc_type, filename=filename, content=content),
@@ -477,6 +508,36 @@ class ExtractionService:
             specs, metadata_only, filename, path, doc_type, pages, manifests, [m.index for m in manifests],
         )
 
+    async def _local_rows(self, source, specs, doc_type, header_only, path, pages, index, grid=None):
+        header = [FIELD_TO_MODEL_ATTR[s.key] for s in specs if s.key in FIELD_TO_MODEL_ATTR]
+        detail = [] if header_only else [LINE_TO_MODEL_ATTR[s.key] for s in specs if s.key in LINE_TO_MODEL_ATTR]
+        provenance = "CELL" if grid else "IMAGE" if source.scan else "TEXT_LAYER"
+        if not self.offline and len(source.text) > 11000:
+            # A full-page image alongside every slice would repeatedly extract the
+            # same rows. Long scans already have OCR and use the slice's words.
+            rows, offset = [], 0
+            for chunk in chunks(source, grid):
+                result = await extract_local(self.llm, chunk.source, doc_type, header, detail, None)
+                if chunk.grid:
+                    result.line_items = list(locate_items(result.line_items, chunk.grid, detail))
+                batch = self._rows_from_result(specs, result, provenance, pages, chunk.grid, path, doc_type, page=index)
+                for row in supported_rows(batch, chunk.source, chunk.grid):
+                    if row.cell_ref:
+                        row.cell_ref = chunk.original_cell(row.cell_ref)
+                    if row.line_index is not None:
+                        row.line_index += offset
+                        row.source_row_index = row.line_index
+                    rows.append(row)
+                offset += len(result.line_items)
+            return _merge_evidence([], rows)
+        image = await asyncio.to_thread(render_pdf_page_png, path, index) if source.scan and not self.offline else None
+        result = await extract_local(self.llm, source, doc_type, header, detail, image)
+        rows = self._rows_from_result(specs, result, provenance, pages, grid, path, doc_type, page=index)
+        if self.offline:
+            from .offline import located_rows
+            return located_rows(rows, source, doc_type)
+        return supported_rows(rows, source, grid)
+
     async def _extract_business_pages(
         self, specs, metadata_only, filename, path, doc_type, pages, manifests, page_indexes,
     ) -> list[ExtractedRow]:
@@ -485,9 +546,20 @@ class ExtractionService:
         rows: list[ExtractedRow] = []
         for index in sorted(page_indexes):
             manifest = manifests[index]
+            # A PDF with a selectable heading can still have a scanned packing table.
             bundle_layout = await asyncio.to_thread(_read_bundle_layout, path, index) if doc_type == "PACKING_LIST" else None
             has_bundle_table = bool(bundle_layout and bundle_layout[1])
             header_only = metadata_only or has_bundle_table
+            if self.local:
+                source = await asyncio.to_thread(read_page, path, index, manifest.text, manifest.strategy == "VISION")
+                if self.offline and bundle_layout is None and manifest.strategy != "TEXT_PLUS_VISION":
+                    bundle_layout = (source.words, [])
+                page_rows = await self._local_rows(source, specs, doc_type, header_only, path, pages, index)
+                from .wood_layout import repair_wood_page
+                page_rows = repair_wood_page(page_rows, source.words, index+1, doc_type)
+                page_rows, _ = await asyncio.to_thread(apply_page_layout, page_rows, path, index, doc_type, bundle_layout)
+                rows = _merge_evidence(rows, page_rows)
+                continue
             prompt = BUNDLE_METADATA_PROMPT if has_bundle_table else EXTRACT_PROMPT
             strategies = []
             if manifest.strategy in {STRATEGY_TEXT, STRATEGY_TEXT_PLUS_VISION} and manifest.text_chars:
@@ -513,6 +585,9 @@ class ExtractionService:
                 page_rows = _merge_evidence(page_rows, candidates)
             page_rows, _ = await asyncio.to_thread(apply_page_layout, page_rows, path, index, doc_type, bundle_layout)
             rows = _merge_evidence(rows, page_rows)
+        if self.local and doc_type == "TRANSPORT_DOCUMENT":
+            from .wood_layout import reconcile_bill_totals
+            rows = reconcile_bill_totals(rows)
         return rows
 
 
@@ -598,6 +673,29 @@ class ExtractionService:
     async def _extract_declaration(
         self, doc_type, filename, path, pages, grid, page_indexes=None, *, comparison=False,
     ) -> list[ExtractedRow]:
+        if self.offline:
+            from .offline import declaration_rows
+            return await asyncio.to_thread(declaration_rows, path, pages, grid, page_indexes)
+        if self.local:
+            from .declaration_compare_reader import _tkn_excel, _tkn_pdf
+
+            # Native declarations preserve identifiers and monetary notation. Use
+            # the PDF shortcut only for a complete, recognisable text-layer form.
+            printed = _tkn_excel(grid) if grid is not None else _tkn_pdf(pages)
+            native = [row for row in printed if row.raw_value and row.raw_value.strip()]
+            counts = {int(row.raw_value) for row in native if row.field_key == "declaration.goods_line_count"
+                      and re.fullmatch(r"[0-9]{1,5}", row.raw_value)}
+            goods = {row.line_index for row in native if row.field_key == "goods.description"}
+            full_form = (any(row.field_key == "declaration.invoice_no" for row in native)
+                         and counts == {len(goods)} and goods and all(len(p.strip()) > 30 for p in pages))
+            if native and (grid is not None or full_form):
+                for row in native:
+                    if page_indexes and row.page is not None:
+                        row.page = page_indexes[row.page - 1] + 1
+                    row.normalized_value = row.raw_value
+                    row.critical = is_critical(row.field_key)
+                    row.evidence_state = "FACT_VERIFIED"
+                return native
         if grid is not None:
             return await self._extract_declaration_page(doc_type, filename, path, pages, grid, comparison=comparison)
         indexes = page_indexes or list(range(len(pages))) or [0]
@@ -722,6 +820,8 @@ class ExtractionService:
                 grounded = cell_ref is not None
             elif provenance == "IMAGE":
                 bbox = fv.bbox
+            if self.local and provenance != "IMAGE" and not grounded:
+                return
             normalized = normalize_country(value) if field_key.endswith("country_code") else value
             rows.append(
                 ExtractedRow(
@@ -736,7 +836,7 @@ class ExtractionService:
                     provenance_type=provenance,
                     # page-level provenance is only ever located at page granularity
                     grounding_verified=grounded if value else False,
-                    review_status="UNREVIEWED",
+                    review_status="NEEDS_REVIEW" if self.local and not grounded else "UNREVIEWED",
                     critical=is_critical(field_key),
                     line_index=line_index,
                     evidence_state=self._evidence_state(provenance, bool(grounded)),
@@ -768,6 +868,12 @@ class ExtractionService:
         for idx, adj in enumerate(result.adjustments, start=1):
             for key in type(adj).model_fields:
                 add(f"adjustment.{key}", getattr(adj, key), line_index=idx)
+        if self.local:
+            if grid is not None:
+                return [row for row in rows if row.grounding_verified]
+            source = await asyncio.to_thread(read_page, path, page_no - 1, pages[0] if pages else "",
+                                             provenance == "IMAGE")
+            return supported_rows(rows, source, grid)
         return rows
 
     def _rows_from_result(
@@ -999,6 +1105,16 @@ def apply_page_layout(
     bundle = bool(cells)
     if doc_type in {"COMMERCIAL_INVOICE", "PACKING_LIST"}:
         lines = visual_rows(words)
+        # The footer of one lumber tally can share a page with the next order.
+        # Do not reintroduce the next order's ports in the whole-page pass.
+        if bundle:
+            total = next((cell for cell in cells if cell.key == "packing.total_bundles"), None)
+            if total:
+                for i, line in enumerate(lines):
+                    if line[0].y > total.box[3] and [w.text.upper().rstrip(".:") for w in line[:2]] == ["ORDER", "NUMBER"]:
+                        lines = lines[:i]
+                        words = tuple(word for row in lines for word in row)
+                        break
         labeled = read_commercial_ports(words, lines)
         cells = [cell for cell in cells if cell.key not in labeled]
         cells.extend(BundleCell.from_words(key, value) for key, value in labeled.items())

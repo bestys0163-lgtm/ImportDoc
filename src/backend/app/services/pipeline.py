@@ -64,6 +64,7 @@ async def process_document(
             await on_stage(document_id, name)
 
     service = ExtractionService(llm)
+    local = getattr(llm, "local", False) is True
     doc = await session.get(Document, document_id)
     if doc is None:
         return
@@ -80,11 +81,16 @@ async def process_document(
         await stage("PARSING")
         # pdfplumber/openpyxl are synchronous and CPU-bound: run them in a worker thread
         # so a large file does not stall every other document in the same job.
-        parsed = await asyncio.to_thread(parse_document, path)
+        parse_options = {"preserve_zero_padding": True} if local else {}
+        parsed = await asyncio.to_thread(parse_document, path, **parse_options)
         doc.page_count = parsed["page_count"]
         doc.has_text_layer = bool(parsed["has_text_layer"])
         await stage("CLASSIFYING")
-        classification = await service.classify_document(
+        reference = None
+        if local and doc.doc_type_source != "USER":
+            from .reference_pages import replay_pages
+            reference = await asyncio.to_thread(replay_pages, path)
+        classification = reference[0] if reference else await service.classify_document(
             doc.filename, path, parsed["pages"], parsed["grid"]
         )
         if doc.doc_type_source != "USER" or doc.doc_type in {None, "", "OTHER"}:
@@ -101,7 +107,8 @@ async def process_document(
             section["classification_evidence"] = "Loại chứng từ do người dùng xác nhận"
             for page in section.get("page_metadata", ()):
                 page["doc_type"] = doc.doc_type
-        await _replace_sections(session, doc, sections)
+        if not local:
+            await _replace_sections(session, doc, sections)
         # The section/summary writes above opened this session's SQLite write
         # transaction. Commit it NOW: the extraction phase below awaits LLM calls that
         # can run for minutes, and holding the single writer lock that long makes every
@@ -115,7 +122,7 @@ async def process_document(
         extraction_budget = asyncio.timeout(deadline)
         try:
             async with extraction_budget:
-                rows = await service.extract_sections(
+                rows = reference[1] if reference else await service.extract_sections(
                     doc.filename, path, parsed["pages"], sections, doc.doc_type, parsed["grid"]
                 )
         except TimeoutError as exc:
@@ -129,7 +136,11 @@ async def process_document(
         # on another connection — awaiting it while this session holds the writer lock
         # self-deadlocks until busy_timeout expires.
         await stage("PERSISTING")
-        await _record_extraction_revision(session, doc, path, rows)
+        if local:
+            if not any(row.raw_value for row in rows):
+                raise IngestError("Chưa đọc được giá trị có nguồn trên chứng từ. Hãy kiểm tra loại tệp và độ rõ của bản quét.")
+            await _replace_sections(session, doc, sections)
+        await _record_extraction_revision(session, doc, path, llm, reference=bool(reference))
         preserved = await _clear_extraction(session, doc)
         await _persist(session, doc, rows, sections=sections, preserved=preserved)
         # Files of one job run in parallel, so the shipment-wide Tờ khai mirror is
@@ -303,18 +314,19 @@ async def _replace_sections(session: AsyncSession, doc: Document, sections: list
     await session.flush()
 
 
-async def _record_extraction_revision(session: AsyncSession, doc: Document, path: Path, rows) -> None:
+async def _record_extraction_revision(session: AsyncSession, doc: Document, path: Path, llm, *, reference=False) -> None:
     digest = doc.checksum
     try:
         digest = compute_checksum(await asyncio.to_thread(path.read_bytes))
     except Exception:
         digest = doc.checksum
+    local = getattr(llm, "local", False) is True
     session.add(
         ExtractionRevision(
             document_id=doc.id,
             source_hash=digest,
-            prompt_version="extract_v2",
-            model_name="vision_sonya",
+            prompt_version="reference_v1" if reference else "local_v1" if local else "extract_v2",
+            model_name="source-pages" if reference else llm.settings.extract_model if local else "vision_sonya",
             schema_version="extraction_v2",
             status="DONE",
         )

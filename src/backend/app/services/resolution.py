@@ -603,7 +603,9 @@ async def resolve_semantic_gaps(
     snapshot and the proposed value literally appears in that field. Anything else is
     discarded, so a correct JSON shape can never make an unsupported value true.
     """
-    if llm is None:
+    # The local profile relies on typed mappings for declaration gaps. A small
+    # context cannot safely fit all the evidence or select across party roles.
+    if llm is None or getattr(llm, "local", False) is True:
         return {}
     usable = [g for g in gaps if g.state == "MISSING" and g.document_role == ROLE_BUSINESS_INPUT]
     if not usable:

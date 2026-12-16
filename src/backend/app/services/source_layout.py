@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pymupdf
 
+from .constants import IMAGE_EXT
 from .ingest import raster_dpi
 from .llm import PageWordIndex
 
@@ -80,7 +81,7 @@ def _page_words(path: Path, mtime: int, page_index: int, allow_ocr: bool) -> tup
 
 
 def page_words(path: Path, page_index: int, *, allow_ocr: bool = True) -> tuple[Word, ...]:
-    if path.suffix.lower() != ".pdf":
+    if path.suffix.lower() not in IMAGE_EXT | {".pdf"}:
         return ()
     try:
         return _page_words(path, path.stat().st_mtime_ns, page_index, allow_ocr)

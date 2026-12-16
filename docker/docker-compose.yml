@@ -16,7 +16,9 @@ x-backend: &backend
     IMPORTDOC_CONFIG: /app/config.yml
     DATA_DIR: /app/data/storage
     DATABASE_URL: sqlite+aiosqlite:////app/data/app.db
-    BIOTURING_API_KEY: ${BIOTURING_API_KEY:-}
+    IMPORTDOC_LLM_PROVIDER: offline
+    OMP_THREAD_LIMIT: "1"
+    BIOTURING_API_KEY: ""
     BIOTURING_BASE_URL: ${BIOTURING_BASE_URL:-https://hy-llm.bioturing.com/v1}
     BIOTURING_TEXT_MODEL: ${BIOTURING_TEXT_MODEL:-sonya}
     BIOTURING_VISION_MODEL: ${BIOTURING_VISION_MODEL:-vision_sonya}

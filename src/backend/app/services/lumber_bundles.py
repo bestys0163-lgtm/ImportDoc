@@ -96,14 +96,21 @@ def read_lumber_bundles(
     add("packing.bundle_thickness", thickness)
     add("packing.bundle_quality", merged["QUALITY"])
 
+    # The header may be offset from the digits in scanned tables. Use the
+    # centres of legible item numbers in the same column for tighter re-reads.
+    positions = [r["ITEM"].x for n, r in enumerate(detail, 1)
+                 if r["ITEM"] and r["ITEM"].text.lstrip("0") == str(n)]
+    digit_axis = sum(positions) / len(positions) if len(positions) >= 2 else axes[2]
     for number, row in enumerate(detail, 1):
         center = row["BUNDLE"].y
-        item_axis = axes[2]
         band = 0.0065
         if read_cell and (row["ITEM"] is None or row["ITEM"].text.lstrip("0") != str(number)):
-            item = read_cell((item_axis - 0.016, center - band, item_axis + 0.016, center + band))
-            if item and (item.confidence or 0) >= 0.60:
-                row["ITEM"] = item
+            for axis, half, height in ((axes[2], .016, band), (digit_axis, .010, .006),
+                                       (digit_axis, .012, .0075)):
+                item = read_cell((axis-half, center-height, axis+half, center+height))
+                if item and item.text.lstrip("0") == str(number) and (item.confidence or 0) >= .60:
+                    row["ITEM"] = item
+                    break
         if row["ITEM"] is not None and row["ITEM"].text.isdecimal() and int(row["ITEM"].text) == number:
             add("line.bundle_item", [row["ITEM"]], number)
         for col, key, unit in (("BUNDLE", "no", None), ("LENGTH", "length", None),

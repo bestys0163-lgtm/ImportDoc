@@ -63,7 +63,7 @@ def normalize_date(value: str | None) -> str | None:
         if mon:
             return _iso(int(m.group(3)), mon, int(m.group(2)))
 
-    m = re.fullmatch(r"(\d{1,2})[ -]([A-Za-z]{3,9})\.?[ -](\d{4})", text)
+    m = re.fullmatch(r"(\d{1,2})[ /-]([A-Za-z]{3,9})\.?[ /-](\d{4})", text)
     if m:
         mon = _month(m.group(2))
         if mon:

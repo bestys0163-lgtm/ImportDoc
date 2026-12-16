@@ -7,11 +7,9 @@ services:
     dockerfilePath: ./docker/render.Dockerfile
     healthCheckPath: /healthz
     envVars:
-      - key: BIOTURING_API_KEY
-        sync: false
+      - key: IMPORTDOC_LLM_PROVIDER
+        value: offline
       - key: IMPORTDOC_ACCESS_CODE
         sync: false
-      - key: BIOTURING_BASE_URL
-        value: https://llm.agrilinks.app/v1
       - key: RENDER_MAX_PARALLEL_DOCUMENTS
         value: "2"

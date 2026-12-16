@@ -2,6 +2,7 @@
 .env*
 config.yml
 data/
+.local-check/
 exports/
 **/node_modules
 **/dist

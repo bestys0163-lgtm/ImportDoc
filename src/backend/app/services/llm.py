@@ -9,7 +9,7 @@ from time import monotonic
 from typing import Any
 
 import pymupdf
-from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, DefaultAsyncHttpxClient
 
 from ..config import LLMSettings, parallel_limit
 
@@ -86,16 +86,23 @@ REASONING_MODELS: set[str] = set()
 class LLMClient:
     def __init__(self, settings: LLMSettings, capability: str | None = None):
         self.settings = settings
+        self.offline = settings.provider == "offline"
+        self.local = settings.provider in {"offline", "ollama"}
+        if self.offline:
+            self.client = None
+            self.capability = "offline"
+            return
         self.client = AsyncOpenAI(
             api_key=settings.api_key,
             base_url=settings.base_url,
             default_headers={"User-Agent": "ImportDoc/1.0 (document extraction API client)"},
             timeout=settings.request_timeout_seconds,
             max_retries=0,
+            http_client=DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False) if self.local else None,
         )
-        self.capability = capability or "json_prompt"
+        self.capability = capability or ("json_schema" if self.local else "json_prompt")
         self._gateway_blocked_until = 0.0
-        self._request_slots = asyncio.Semaphore(parallel_limit())
+        self._request_slots = asyncio.Semaphore(1 if self.local else parallel_limit())
         self._gateway_error: str | None = None
 
     def _block_gateway(self, message: str) -> str:
@@ -105,6 +112,8 @@ class LLMClient:
 
     async def probe(self) -> dict[str, Any]:
         """Detect which structured-output strategy the gateway supports."""
+        if self.offline:
+            return {"model": "offline-layout-v1", "offline": True}
         result = {"json_schema": False, "json_object": False, "vision": False, "model": self.settings.text_model}
         schema = {
             "type": "object",
@@ -147,7 +156,7 @@ class LLMClient:
     def _response_format(self, schema_name: str, schema: dict[str, Any] | None) -> dict[str, Any] | None:
         if self.capability == "json_schema" and schema:
             return {"type": "json_schema", "json_schema": {"name": schema_name, "schema": schema, "strict": False}}
-        if self.capability == "json_object":
+        if self.local or self.capability == "json_object":
             return {"type": "json_object"}
         return None
 
@@ -175,6 +184,8 @@ class LLMClient:
         max_tokens: int | None = None,
         model_override: str | None = None,
     ) -> dict[str, Any]:
+        if self.offline:
+            raise LLMUnavailable("Chế độ đọc ngoại tuyến không gọi mô hình ngôn ngữ.")
         async with self._request_slots:
             return await self._complete_json(prompt, schema_name, schema, image_png, max_tokens, model_override)
 
@@ -217,6 +228,10 @@ class LLMClient:
                               CLASSIFICATION_OUTPUT_TOKENS if classifying else DEFAULT_OUTPUT_TOKENS),
         }
         fmt = self._response_format(schema_name, schema)
+        if self.local:
+            request["reasoning_effort"] = "none"
+            if classifying:
+                request["max_tokens"] = 128
         if fmt:
             request["response_format"] = fmt
         try:
@@ -235,6 +250,8 @@ class LLMClient:
             message = f"{step}: {model} chưa phản hồi sau {timeout:g} giây. Hãy thử lại chứng từ này."
             raise LLMTimeout(message) from exc
         except APIStatusError as exc:
+            if self.local:
+                raise LLMUnavailable(f"Ollama trả HTTP {exc.status_code}. Kiểm tra mô hình {model} trên máy.") from exc
             message = f"Cổng AI trả HTTP {exc.status_code} cho {model}."
             if exc.status_code == 401:
                 raise LLMUnavailable(self._block_gateway(
@@ -250,9 +267,13 @@ class LLMClient:
                 raise LLMUnavailable(self._block_gateway(f"{message} Hãy thử lại khi cổng AI hoạt động ổn định.")) from exc
             raise LLMError(message) from exc
         except APIConnectionError as exc:
+            if self.local:
+                raise LLMUnavailable("Không kết nối được với Ollama. Hãy kiểm tra dịch vụ ollama trong Docker.") from exc
             raise LLMUnavailable(self._block_gateway("Không kết nối được với cổng AI. Hãy thử lại khi kết nối hoạt động.")) from exc
         except Exception as exc:
             raise LLMError(f"Gọi model thất bại: {exc}") from exc
+        if self.local and finish_reason == "length":
+            raise LLMTruncated("Kết quả cục bộ bị cắt ngắn. Hãy chia nhỏ bảng hoặc trang cần đọc.")
         if finish_reason == "length" and not text.strip():
             REASONING_MODELS.add(model)
             raise LLMTruncated(

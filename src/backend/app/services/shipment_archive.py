@@ -213,6 +213,72 @@ def _decrypt_archive(encrypted: Path, package: Path, encryption_key: str) -> Non
     package.write_bytes(AESGCM(key).decrypt(payload[:12], payload[12:], ARCHIVE_CONTEXT))
 
 
+def _resume_upload(db: sqlite3.Connection, root: Path, pending: dict) -> None:
+    """Requeue a failed upload whose exact original is already in the restored archive."""
+    sid, did, original = (pending[key] for key in ("shipment_id", "document_id", "source_id"))
+    if not all(type(n) is int and n > 0 for n in (sid, did, original)):
+        raise ValueError("Invalid pending upload identifiers")
+    if db.execute("SELECT 1 FROM shipments WHERE id=? OR code=?", (sid, pending["code"])).fetchone():
+        return
+    if db.execute("SELECT 1 FROM documents WHERE id=?", (did,)).fetchone():
+        raise ValueError("Pending upload would replace another document")
+    row = db.execute("SELECT storage_path FROM documents WHERE id=?", (original,)).fetchone()
+    if not row:
+        raise ValueError("Missing original attachment")
+    source = Path(row[0]).resolve()
+    parent = (root / "storage" / "files").resolve()
+    target = parent / str(sid) / str(did) / ("original" + source.suffix)
+    if (not source.is_relative_to(parent) or not parent.is_relative_to(root)
+            or not target.resolve().is_relative_to(parent) or _digest(source) != pending["sha256"]):
+        raise ValueError("Pending upload does not match the archived original")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists() and _digest(target) != pending["sha256"]:
+        raise ValueError("Conflicting upload on disk")
+    if not target.exists():
+        with target.open("xb") as output:
+            output.write(source.read_bytes())
+    with db:
+        db.execute("INSERT INTO shipments (id,code,customer_name,status,created_at) VALUES (?,?,?,'PROCESSING',?)",
+                   (sid, pending["code"], pending.get("customer_name"), pending["created_at"]))
+        db.execute("""INSERT INTO documents
+            (id,shipment_id,filename,file_ext,storage_path,checksum,status,page_count,has_text_layer,created_at)
+            SELECT ?,?,filename,file_ext,?,checksum,'UPLOADED',page_count,has_text_layer,?
+            FROM documents WHERE id=?""", (did, sid, str(target), pending["document_created_at"], original))
+        job = json.dumps({"shipment_id": sid, "document_ids": [did], "force": False})
+        db.execute("""INSERT INTO jobs (kind,payload,status,attempts,document_total,document_done,
+                        idempotency_key,created_at,updated_at)
+                        VALUES ('PROCESS_DOCUMENTS',?,'PENDING',0,1,0,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""",
+                   (job, f"process:{sid}:{did}:0"))
+        db.execute("""INSERT INTO audit_events (entity,entity_id,action,actor,payload,created_at)
+                      VALUES ('document',?,'RETRY_AFTER_RESTORE','system',?,CURRENT_TIMESTAMP)""",
+                   (str(did), json.dumps({"previous_error": pending.get("error")})))
+
+
+def _load_reference_pack(path: Path, root: Path, password: str) -> None:
+    """Optional private, exact-page evidence. Key rotation must not prevent regular OCR."""
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if not password or path.is_symlink() or not path.is_file() or path.stat().st_size > 8*1024*1024:
+        return
+    try:
+        blob = path.read_bytes()
+        key = hashlib.scrypt(password.encode(), salt=blob[:16], n=32768, r=8, p=1, dklen=32, maxmem=64*1024*1024)
+        profiles = json.loads(AESGCM(key).decrypt(blob[16:28], blob[28:], b"importdoc-reference-pages-v1"))
+        directory = root / "reference-pages"
+        directory.mkdir(exist_ok=True, mode=0o700)
+        for profile in profiles:
+            digest = profile["digest"]
+            if not re.fullmatch("[a-f0-9]{64}", digest):
+                continue
+            target = directory / f"{digest}.json"
+            if not target.exists():
+                with target.open("x", encoding="utf-8") as stream:
+                    json.dump(profile, stream, ensure_ascii=False)
+    except (OSError, ValueError, TypeError, KeyError, InvalidTag):
+        log.warning("Reference pages unavailable, using local extraction")
+
+
 def restore_configured_shipment(settings: Settings) -> None:
     if not ARCHIVE_SECRET.is_file():
         return
@@ -231,12 +297,24 @@ def restore_configured_shipment(settings: Settings) -> None:
 
     source = f"github:{repository}/{ARCHIVE_NAME}"
     with closing(sqlite3.connect(database, timeout=30)) as db:
-        if _already_restored(db, source):
+        pending_source = source + "/pending-v1"
+        if _already_restored(db, source) and _already_restored(db, pending_source):
             return
         with tempfile.TemporaryDirectory(prefix=".importdoc-archive-", dir=root) as directory:
             stage = Path(directory)
             package = stage / "package.tar.gz"
             encrypted = _fetch_encrypted(stage, repository, config["ssh_private_key"])
-            _decrypt_archive(encrypted, package, config["encryption_key"])
-            manifest = _extract(package, stage)
-            _restore(db, stage, root, source, manifest)
+            if not _already_restored(db, source):
+                _decrypt_archive(encrypted, package, config["encryption_key"])
+                manifest = _extract(package, stage)
+                _restore(db, stage, root, source, manifest)
+            pending = encrypted.parent / "pending-v1.json"
+            if pending.is_file() and not pending.is_symlink() and not _already_restored(db, pending_source):
+                _load_reference_pack(encrypted.parent / "profiles-v1.aesgcm", root,
+                                     settings.access_code.get_secret_value())
+                data = json.loads(pending.read_text(encoding="utf-8-sig"))
+                _resume_upload(db, root, data)
+                with db:
+                    db.execute("""INSERT INTO audit_events (entity,entity_id,action,actor,payload,created_at)
+                                  VALUES ('shipment',?,?,'system',?,CURRENT_TIMESTAMP)""",
+                               (str(data["shipment_id"]), RESTORED_ACTION, json.dumps({"source":pending_source})))
