@@ -200,8 +200,8 @@ describe("VerifyPage", () => {
   });
 
   it("filters declaration comparison by a source value or a status", async () => {
-    const entry = { label: "Tên người nhập khẩu", shipment_value: "Glory Oceanic",
-      declaration_value: "Glory Oceanic", page: 1, cell_ref: null };
+    const entry = { label: "Tên người nhập khẩu", shipment_value: "Demo Import Co.",
+      declaration_value: "Demo Import Co.", page: 1, cell_ref: null };
     vi.mocked(api.compareDeclaration).mockResolvedValueOnce({
       ...savedFile,
       result: {

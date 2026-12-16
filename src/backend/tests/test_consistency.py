@@ -38,7 +38,7 @@ def _checks(sources, rule):
 
 
 def test_focused_transport_checks_totals_not_each_container_weight():
-    boxes = "TXGU4101105, CSNU6857161"
+    boxes = "XYZU0000202, ABCU0000101"
     notice = _source(1, NOTICE, _transport("OOLU12345678", boxes, **{
         "transport.gross_weight_kg": "45911", "transport.gross_weight_unit": "KG",
         "transport.arrival_date": "2026-06-09",
@@ -47,7 +47,7 @@ def test_focused_transport_checks_totals_not_each_container_weight():
         "transport.gross_weight_kg": "45911", "transport.gross_weight_unit": "KGS",
     }), lines=[
         {"line.container_no": box, "line.gross_weight": mass, "line.gross_weight_unit": "KGS"}
-        for box, mass in (("TXGU4101105", "23363"), ("CSNU6857161", "22548"))
+        for box, mass in (("XYZU0000202", "23363"), ("ABCU0000101", "22548"))
     ])
     bill.add(Evidence(299, "transport.gross_weight_kg", "23363KGS", None, page=1, grounded=True))
     _, checks = evaluate([notice, bill], focused=True)
@@ -74,11 +74,11 @@ def test_focused_commercial_pairs_ignore_addresses_and_absent_optional_sources()
 
 
 def test_focused_notice_compares_port_of_discharge_and_checks_voyage_in_context():
-    bill = _source(1, BILL, _transport("BL101010", "TXGU4101105", **{
+    bill = _source(1, BILL, _transport("BL101010", "XYZU0000202", **{
         "transport.vessel": "M/V Morning Breeze", "transport.voyage": "004W",
         "transport.loading_port": "Norfolk, VA", "transport.discharge_port": "CAI MEP,VN", "transport.delivery_place": "Ho Chi Minh",
     }))
-    notice = _source(2, NOTICE, _transport("BL101010", "TXGU4101105", **{
+    notice = _source(2, NOTICE, _transport("BL101010", "XYZU0000202", **{
         "transport.vessel": "MORNING BREEZE", "transport.voyage": "005-W",
         "transport.loading_port": "Norfolk", "transport.discharge_port": "Cái Mép", "transport.delivery_place": "Cat Lai",
     }))
@@ -94,7 +94,7 @@ def test_focused_notice_compares_port_of_discharge_and_checks_voyage_in_context(
 
 
 def test_focused_container_measurements_can_differ_even_when_total_matches():
-    boxes = ("TXGU4101105", "CSNU6857161")
+    boxes = ("XYZU0000202", "ABCU0000101")
     common = _transport("BL101010", ", ".join(boxes), **{
         "transport.gross_weight_kg": "30000", "transport.gross_weight_unit": "KG",
     })
@@ -108,7 +108,7 @@ def test_focused_container_measurements_can_differ_even_when_total_matches():
     assert next(check for check in checks if check.rule == "transport.gross_weight_kg").status == MATCH
     weights = {item.subject: item for item in checks if item.rule == "line.gross_weight"}
     assert {check.status for check in weights.values()} == {MISMATCH}
-    assert weights["Container TXGU4101105"].comparison_values == {"1:0": "10000 kg", "2:0": "20000 kg"}
+    assert weights["Container XYZU0000202"].comparison_values == {"1:0": "10000 kg", "2:0": "20000 kg"}
     assert sum(check.rule == "line.seal_no" and check.status == VERIFY for check in checks) == 2
 
 
@@ -132,10 +132,10 @@ def test_focused_rows_use_stable_order_reference_and_compare_units():
 def test_invoice_and_bundle_packing_compare_ports_and_containers_without_substituting_pod():
     invoice = _source(1, INVOICE, {"document.doc_number": "INV900", "transport.loading_port": "NORFOLK",
                                     "transport.destination_port": "CAT LAI, HCMC",
-                                    "transport.container_no": "TXGU4101105, CSNU6857161"})
+                                    "transport.container_no": "XYZU0000202, ABCU0000101"})
     packing = _source(2, PACKING, {"reference.invoice_no": "INV900", "transport.loading_port": "Norfolk",
                                      "transport.delivery_place": "HO CHI MINH CITY", "transport.route_to": "HOCHIMINH PORT",
-                                     "transport.container_no": "CSNU6857161, TXGU4101105", "packing.bundle_order_no": "ORD900"})
+                                     "transport.container_no": "ABCU0000101, XYZU0000202", "packing.bundle_order_no": "ORD900"})
     _, findings = evaluate([invoice, packing], focused=True)
     results = {item.rule: item for item in findings}
     assert results["transport.loading_port"].status == results["transport.containers"].status == MATCH
@@ -148,24 +148,24 @@ def test_invoice_and_bundle_packing_compare_ports_and_containers_without_substit
 
 
 def test_invoice_and_packing_match_seal_by_container_when_both_state_it():
-    base = {"transport.discharge_port": "CAI MEP", "transport.container_no": "CSNU6857161, TXGU4101105"}
-    rows = [{"line.container_no": "CSNU6857161", "line.seal_no": "SEAL111"},
-            {"line.container_no": "TXGU4101105", "line.seal_no": "SEAL222"}]
+    base = {"transport.discharge_port": "CAI MEP", "transport.container_no": "ABCU0000101, XYZU0000202"}
+    rows = [{"line.container_no": "ABCU0000101", "line.seal_no": "SEAL111"},
+            {"line.container_no": "XYZU0000202", "line.seal_no": "SEAL222"}]
     invoice = _source(1, INVOICE, {**base, "document.doc_number": "INV900"}, lines=rows)
     packing = _source(2, PACKING, {**base, "reference.invoice_no": "INV900"}, lines=rows[::-1])
     _, findings = evaluate([invoice, packing], focused=True)
     assert next(item for item in findings if item.rule == "transport.discharge_port").status == MATCH
     assert {(item.subject, item.status) for item in findings if item.rule == "line.seal_no"} == {
-        ("Container CSNU6857161", MATCH), ("Container TXGU4101105", MATCH),
+        ("Container ABCU0000101", MATCH), ("Container XYZU0000202", MATCH),
     }
 
 
 def test_focused_manifest_only_compares_an_explicit_single_bill_scope():
-    bill = _source(1, BILL, _transport("BL101010", "TXGU4101105"))
-    manifest = _source(2, MANIFEST, _transport("BL101010, BL202020", "TXGU4101105, CSNU6857161"))
+    bill = _source(1, BILL, _transport("BL101010", "XYZU0000202"))
+    manifest = _source(2, MANIFEST, _transport("BL101010, BL202020", "XYZU0000202, ABCU0000101"))
     _, checks = evaluate([bill, manifest], focused=True)
     assert not any(check.rule == "transport.waybill_no" for check in checks)
-    one_bill = _source(3, MANIFEST, _transport("BL101010", "TXGU4101105"))
+    one_bill = _source(3, MANIFEST, _transport("BL101010", "XYZU0000202"))
     _, checks = evaluate([bill, one_bill], focused=True)
     assert next(check for check in checks if check.rule == "transport.waybill_no").status == MATCH
 
@@ -215,10 +215,10 @@ def test_same_party_address_matches_typography_and_optional_postcode(address, ex
 
 
 @pytest.mark.parametrize("invoice_boxes,invoice_volume,second_box,expected", [
-    ("TXGU4101105, CSNU6857161", "86.678", "CSNU6857161", MATCH),
-    ("TXGU4101105, CSNU6857161", None, "CSNU6857161", NOT_APPLICABLE),
-    ("TXGU4101105", "44.108", "CSNU6857161", NOT_APPLICABLE),
-    ("TXGU4101105", "86.678", "TXGU4101105", VERIFY),
+    ("XYZU0000202, ABCU0000101", "86.678", "ABCU0000101", MATCH),
+    ("XYZU0000202, ABCU0000101", None, "ABCU0000101", NOT_APPLICABLE),
+    ("XYZU0000202", "44.108", "ABCU0000101", NOT_APPLICABLE),
+    ("XYZU0000202", "86.678", "XYZU0000202", VERIFY),
 ])
 def test_packing_volume_uses_disjoint_container_pages(invoice_boxes, invoice_volume, second_box, expected):
     invoice = _source(1, INVOICE, {"document.doc_number": "INV-100", "transport.container_no": invoice_boxes,
@@ -226,7 +226,7 @@ def test_packing_volume_uses_disjoint_container_pages(invoice_boxes, invoice_vol
     if invoice_volume:
         invoice.add(Evidence(199, "transport.volume_cbm", invoice_volume, None, grounded=True, number_locale="period_decimal"))
     packing = _source(2, PACKING, {"reference.invoice_no": "INV-100"})
-    for page, box, volume in ((3, "TXGU4101105", "44.108"), (4, second_box, "42.570")):
+    for page, box, volume in ((3, "XYZU0000202", "44.108"), (4, second_box, "42.570")):
         for index, (key, value) in enumerate((
             ("packing.bundle_order_no", f"ORD-{page}"), ("transport.container_no", box),
             ("transport.volume_cbm", volume), ("transport.volume_unit", "CBM"),
@@ -249,7 +249,7 @@ def test_matches_the_printed_total_on_second_bill_page_instead_of_container_volu
         (word("Measurement", .85, .1), word("TOTAL:", .1, .11), word("86.678CBM", .85, .12)),
     ]
     monkeypatch.setattr("app.services.consistency.page_words", lambda path, page: pages[page])
-    boxes = "TXGU4101105, CSNU6857161"
+    boxes = "XYZU0000202, ABCU0000101"
     notice = _source(1, NOTICE, _transport("OOLU12345678", boxes))
     notice.add(Evidence(111, "transport.volume_cbm", "86678 LTR", None, page=1, grounded=True))
     bill = _source(2, BILL, _transport("OOLU12345678", boxes))
@@ -264,18 +264,18 @@ def test_matches_the_printed_total_on_second_bill_page_instead_of_container_volu
 
 
 @pytest.mark.parametrize("detail,repeat,boxes,expected", [
-    ("42.57", "42.57", "TXGU4101105, CSNU6857161", MATCH),
-    ("42.57", "43.57", "TXGU4101105, CSNU6857161", MISSING),
-    (None, None, "TXGU4101105, CSNU6857161", MISSING),
-    ("43.57", "43.57", "TXGU4101105, CSNU6857161", MISMATCH),
-    ("42.57", "42.57", "TXGU4101105", NOT_APPLICABLE),
+    ("42.57", "42.57", "XYZU0000202, ABCU0000101", MATCH),
+    ("42.57", "43.57", "XYZU0000202, ABCU0000101", MISSING),
+    (None, None, "XYZU0000202, ABCU0000101", MISSING),
+    ("43.57", "43.57", "XYZU0000202, ABCU0000101", MISMATCH),
+    ("42.57", "42.57", "XYZU0000202", NOT_APPLICABLE),
 ])
 def test_sums_full_container_scope_once_across_repeated_delivery_pages(detail, repeat, boxes, expected):
-    notice = _source(1, NOTICE, _transport("OOLU12345678", "TXGU4101105, CSNU6857161"))
+    notice = _source(1, NOTICE, _transport("OOLU12345678", "XYZU0000202, ABCU0000101"))
     notice.add(Evidence(111, "transport.volume_cbm", "86.678CBM", None, grounded=True, number_locale="period_decimal"))
     delivery = _source(2, DELIVERY, _transport("OOLU12345678", boxes), lines=(
-        {"line.container_no": "TXGU4101105", "line.volume": "44.108", "line.volume_unit": "CBM"},
-        {"line.container_no": "CSNU6857161", "line.volume": detail, "line.volume_unit": "CBM"},
+        {"line.container_no": "XYZU0000202", "line.volume": "44.108", "line.volume_unit": "CBM"},
+        {"line.container_no": "ABCU0000101", "line.volume": detail, "line.volume_unit": "CBM"},
     ) if "," in boxes else ({"line.container_no": boxes, "line.volume": "44.108CBM"},))
     for index, row in list(delivery.lines.items()):
         for rows in row.values():
@@ -334,15 +334,15 @@ def test_distinct_bills_and_boxes_without_other_evidence_remain_uncertain():
 def test_mixed_issuers_in_one_trade_bundle_link_by_buyer_printed_number_and_orders():
     contract = _source(1, CONTRACT, {
         "document.doc_number": "00111", "party.buyer": "RETURN GOLD INTERNATIONAL CO. LTD.",
-        "party.seller": "FANTASTIC IMAGE INTERNATIONAL LTD.",
+        "party.seller": "SAMPLE TIMBER INTERNATIONAL LTD.",
     })
     invoice = _source(2, INVOICE, {
         "document.doc_number": "00111", "party.buyer": "RETURN GOLD INTERNATIONAL CO.,LTD(VN)",
-        "document.issuer": "EK LUMBER CO., LTD", "transport.container_no": "TXGU4101105, CSNU6857161",
+        "document.issuer": "DEMO LUMBER CO., LTD", "transport.container_no": "XYZU0000202, ABCU0000101",
     }, lines=({"line.order_no": "5329-101"}, {"line.order_no": "5329-102"}), untrusted=("party.buyer", "document.doc_number"))
     packing = _source(3, PACKING, {
-        "document.doc_number": "00111", "document.issuer": "FANTASTIC IMAGE INT'L LTD",
-        "packing.bundle_order_no": "5329-101", "transport.container_no": "TXGU4101105",
+        "document.doc_number": "00111", "document.issuer": "SAMPLE TIMBER INT'L LTD",
+        "packing.bundle_order_no": "5329-101", "transport.container_no": "XYZU0000202",
     })
     for index, document in enumerate((contract, invoice, packing), 1):
         document.document_id = 10
@@ -362,15 +362,15 @@ def test_mixed_issuers_in_one_trade_bundle_link_by_buyer_printed_number_and_orde
 def test_commercial_roles_can_link_across_files_without_using_the_issuer():
     invoice = _source(1, INVOICE, {
         "party.buyer": "RETURN GOLD INTERNATIONAL CO LTD (VN)",
-        "party.seller": "FANTASTIC IMAGE INT'L LTD",
+        "party.seller": "SAMPLE TIMBER INT'L LTD",
         "document.issuer": "INVOICING AGENT",
-        "transport.container_no": "TXGU4101105",
+        "transport.container_no": "XYZU0000202",
     })
     declaration = _source(2, IMPORT, {
         "declaration.importer_name": "CÔNG TY TNHH QUỐC TẾ RETURN GOLD",
-        "declaration.exporter_name": "FANTASTIC IMAGE INTERNATIONAL LTD.",
+        "declaration.exporter_name": "SAMPLE TIMBER INTERNATIONAL LTD.",
         "document.issuer": "CUSTOMS AUTHORITY",
-        "transport.container_no": "TXGU4101105",
+        "transport.container_no": "XYZU0000202",
     })
     assert company("CÔNG TY TNHH QUỐC TẾ RETURN GOLD") == company("RETURN GOLD INTERNATIONAL CO LTD (VN)")
     groups, links = group_sources([invoice, declaration])
@@ -382,12 +382,12 @@ def test_repeated_parties_on_distinct_orders_do_not_merge_and_issuer_alone_is_no
     parties = {"party.buyer": "BUYER LTD", "party.seller": "SELLER LTD", "document.issuer": "AGENT CO LTD",
                "document.issue_date": "2026-04-16", "transport.loading_port": "USLAX", "transport.discharge_port": "VNSGN"}
     invoice = _source(1, INVOICE, {**parties, "document.doc_number": "00111",
-                      "transport.booking_no": "BOOK001", "transport.container_no": "TXGU4101105"},
+                      "transport.booking_no": "BOOK001", "transport.container_no": "XYZU0000202"},
                       lines=({"line.order_no": "ORDER-001"},))
     different_order = _source(2, PACKING, {**parties, "document.doc_number": "00111",
-                                "transport.booking_no": "BOOK002", "transport.container_no": "CSNU6857161"},
+                                "transport.booking_no": "BOOK002", "transport.container_no": "ABCU0000101"},
                                 lines=({"line.order_no": "ORDER-002"},))
-    issuer_only = _source(3, PACKING, {"document.issuer": "AGENT CO LTD", "transport.container_no": "TXGU4101105"})
+    issuer_only = _source(3, PACKING, {"document.issuer": "AGENT CO LTD", "transport.container_no": "XYZU0000202"})
     groups, links = group_sources([invoice, different_order, issuer_only])
     assert len(groups) == 3 and not links
 

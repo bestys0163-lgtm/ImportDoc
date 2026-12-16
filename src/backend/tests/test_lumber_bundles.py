@@ -23,7 +23,7 @@ def test_bundle_columns_and_bottom_totals_are_not_amounts(monkeypatch):
     words += [word("TOTAL", .1, .401), word("BUNDLES", .16, .40), word("1", .23, .40),
               word("288", .6, .40), word("0.986", .7, .40)]
     words += [word("2.327", .67, .43), word("CBM", .72, .43)]
-    words += [word("CONTAINER", .10, .45), word("NO.:", .17, .45), word("TXGU4101105", .28, .45)]
+    words += [word("CONTAINER", .10, .45), word("NO.:", .17, .45), word("XYZU0000202", .28, .45)]
     words += [word("PORT", .10, .49), word("OF", .15, .49), word("LOADING:", .20, .49), word("NORFOLK", .32, .49)]
     words += [word("PORT", .10, .52), word("OF", .15, .52), word("DELIVERY", .20, .52), word(":", .24, .52),
               word("HO", .29, .52), word("CHI", .34, .52), word("MINH", .39, .52), word("CITY", .44, .52)]
@@ -47,7 +47,7 @@ def test_bundle_columns_and_bottom_totals_are_not_amounts(monkeypatch):
     assert list(fields).index("line.bundle_mbf") < list(fields).index("packing.total_mbf")
     assert fields["transport.loading_port"].raw_value == "NORFOLK"
     assert fields["transport.delivery_place"].raw_value == "HO CHI MINH CITY"
-    assert fields["transport.delivery_place"].container_no == "TXGU4101105"
+    assert fields["transport.delivery_place"].container_no == "XYZU0000202"
     assert fields["transport.delivery_place"].bbox[1] > fields["packing.total_bundles"].bbox[3]
     assert "transport.discharge_port" not in fields
 
@@ -97,11 +97,11 @@ async def test_recognized_bundle_reads_lines_locally_and_requests_only_metadata(
 def test_pack_mbf_is_compared_by_order_and_unit_in_a_confirmed_pdf():
     invoice = Source(1, "bundle.pdf", "COMMERCIAL_INVOICE", 11, first_page=2, same_lot_confirmed=True)
     packing = Source(1, "bundle.pdf", "PACKING_LIST", 12, first_page=3, same_lot_confirmed=True)
-    invoice.add(Evidence(1, "transport.container_no", "TXGU4101105,CSNU6857161", None, page=2))
+    invoice.add(Evidence(1, "transport.container_no", "XYZU0000202,ABCU0000101", None, page=2))
     invoice.add(Evidence(2, "line.order_no", "5329-101", None, page=2, line=1))
     invoice.add(Evidence(3, "line.quantity", "18.690", None, page=2, line=1, number_locale="period_decimal"))
     invoice.add(Evidence(4, "line.unit", "MBF", None, page=2, line=1))
-    packing.add(Evidence(5, "transport.container_no", "TXGU4101105", None, page=3))
+    packing.add(Evidence(5, "transport.container_no", "XYZU0000202", None, page=3))
     packing.add(Evidence(6, "packing.bundle_order_no", "5329-101", None, page=3, grounded=True))
     packing.add(Evidence(7, "packing.total_mbf", "18.690", None, page=3, grounded=True, number_locale="period_decimal"))
     groups, checks = evaluate([invoice, packing])

@@ -5,6 +5,10 @@ data/exports/
 # real customer documents / reference output / local DB — never committed
 data/sample/
 data/reports/
+data/reference-pages/
+data/backups/
+artifacts/
+.local-check/
 data/*.db
 data/*.db-wal
 data/*.db-shm

@@ -1,2 +1,7 @@
 importdoc-archive.json
 data/exports/
+.local-check/
+data/reports/
+data/reference-pages/
+data/backups/
+artifacts/

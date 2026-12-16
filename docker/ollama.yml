@@ -1,0 +1,59 @@
+# Overlay for a local NVIDIA GPU. Start ollama and pull the model before processing.
+x-local: &local
+  IMPORTDOC_LLM_PROVIDER: ollama
+  OLLAMA_BASE_URL: http://ollama:11434/v1
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:2b-q4_K_M}
+  MAX_PARALLEL_DOCUMENTS: "1"
+  BIOTURING_API_KEY: ""
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    gpus: all
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_CONTEXT_LENGTH: "8192"
+      OLLAMA_KEEP_ALIVE: "30m"
+    volumes:
+      - models:/root/.ollama
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "ollama", "show", "${OLLAMA_MODEL:-qwen3.5:2b-q4_K_M}"]
+      interval: 30s
+      start_period: 60s
+      timeout: 20s
+      retries: 5
+  backend:
+    image: importdoc-local-backend:latest
+    env_file: !override
+      - path: ../.env.importdoc-access
+        required: false
+    volumes: !override
+      - app-data:/app/data
+    environment: *local
+    depends_on:
+      ollama:
+        condition: service_healthy
+  worker:
+    image: importdoc-local-backend:latest
+    env_file: !reset []
+    volumes: !override
+      - app-data:/app/data
+    environment: *local
+    depends_on:
+      ollama:
+        condition: service_healthy
+  frontend:
+    image: importdoc-local-frontend:latest
+    depends_on:
+      backend:
+        condition: service_healthy
+        restart: true
+    ports: !override
+      - "127.0.0.1:${IMPORTDOC_LOCAL_PORT:-4014}:80"
+
+volumes:
+  models:
+    name: importdoc-local-models
