@@ -83,3 +83,29 @@ def test_separate_workbook_sections_and_units():
     assert [r.section_type for r in rows if r.field_key=="line.description"] == [
         "COMMERCIAL_INVOICE","PACKING_LIST"]
     assert len([r for r in rows if r.field_key=="line.amount"]) == 1
+
+
+def test_rotated_export_and_weight_scope():
+    from app.services.wood_layout import repair_wood_page
+    lines = ["中华人民共和国海关出口货物报关单", "包装种类(92) 件数 毛重(千克) 净重(千克) 成交方式(1)",
+             "木托 8 5000 4750 CFR", "集装箱标箱数及号码：2;ABCU0001234;"]
+    words = tuple(Word(line, (0.1, y*.1, 0.9, y*.1+.02)) for y,line in enumerate(lines,1))
+    rows = repair_wood_page([],words,1,"EXPORT_DECLARATION")
+    values = {r.field_key: r.raw_value for r in rows}
+    assert values["transport.packages"] == "8"
+    assert values["transport.gross_weight_kg"] == "5000"
+    assert values["transport.net_weight_kg"] == "4750"
+    assert values["transport.container_no"] == "ABCU0001234"
+    assert "transport.container_count" not in values
+
+
+def test_insured_amount_is_not_invoice_total():
+    source = LocalPage("""INSURANCE POLICY
+Policy No:Z01234
+被保险人(Insured)：A TRADE COMPANY LIMITED
+N/M | 2 PALLETS | PAPER | USD 12,500.00""")
+    labels = {}
+    out = read_printed(source,identify(source.text),labels)
+    assert labels["insured_amount"] == "12,500.00" and "total_amount" not in labels
+    assert labels["doc_number"] == "Z01234"
+    assert out.parties[0].role == "INSURED"

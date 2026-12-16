@@ -40,7 +40,7 @@ def identify(text):
             return {"COMMERCIAL INVOICE":"COMMERCIAL_INVOICE","PACKING LIST":"PACKING_LIST"}.get(name,"SALES_CONTRACT_PO")
     if "销售码单" in title or "装箱单" in title:
         return "PACKING_LIST"
-    if "保险单" in title:
+    if "保险单" in title or "INSURANCE POLICY" in title or "OCEAN MARINE CARGO CLAUSES" in title:
         return "INSURANCE_POLICY"
     if "PRODUCTS CONSIGNED FROM" in title and ("ORIGIN" in title or "REFERENCE NO" in title):
         return "CERTIFICATE_OF_ORIGIN"
@@ -109,6 +109,8 @@ _ROLES = {
     "NGUOI NHAP KHAU": "IMPORTER", "NGUOI XUAT KHAU": "EXPORTER", "NGUOI NHAN HANG": "CONSIGNEE",
     "NGUOI GUI (SHIPPER)": "SHIPPER", "NGUOI NHAN (CONSIGNEE)": "CONSIGNEE",
     "PARTY A (SELLER)": "SELLER", "PARTY B (BUYER)": "BUYER",
+    "被保险人(INSURED)": "INSURED", "INSURED": "INSURED", "NOTIFY": "NOTIFY",
+    "ORDER TO": "SELLER", "SHIP TO": "CONSIGNEE",
     "FOR ACCOUNT & RISK OF MESSRS": "BUYER", "BENEFICIARY": "BENEFICIARY",
     "TO CHUC, CA NHAN XUAT KHAU": "EXPORTER", "TO CHUC, CA NHAN NHAP KHAU": "IMPORTER",
     "买方": "BUYER", "卖方": "SELLER", "收货人": "CONSIGNEE", "发货人": "SHIPPER",
@@ -136,6 +138,9 @@ def parties(text):
             if inline:
                 name = cells[j+1].lstrip(":： ")
             address = []
+            if name and (split := re.match(r"^(.+?\b(?:LTD|LIMITED|LLC|INC)\.?)\s+(\d+\s+\S+.*)$", name, re.I)):
+                name = split[1]
+                address.append(split[2])
             extra = {}
             for other in lines[i+1:i+7]:
                 columns = [s.strip() for s in other.split("|")]
@@ -145,6 +150,9 @@ def parties(text):
                 folded_value = folded(value)
                 if _END.match(folded_value) or not value:
                     break
+                if folded_value.startswith("ADD:") and name:
+                    address.append(value.split(":",1)[1].strip())
+                    continue
                 if _CONTACT.match(folded_value):
                     match = _LABEL.match(value)
                     if match:
@@ -157,7 +165,7 @@ def parties(text):
                     break
                 if not name or (not _COMPANY.search(folded(name)) and not address and _COMPANY.search(folded_value)):
                     name = (name+" "+value).strip()
-                elif re.fullmatch(r"(?:CO[., ]*)?(?:LTD|INC|LLC|LIMITED)\.?\s*(?:\([A-Z ]+\))?", value, re.I):
+                elif not address and re.fullmatch(r"(?:CO[., ]*)?(?:LTD|INC|LLC|LIMITED)\.?\s*(?:\([A-Z ]+\))?", value, re.I):
                     name += " " + value
                 elif len(address) < 3 and len(value) < 150 and (address or re.search(
                         r"\d|STREET|ROAD|WARD|QUARTER|CITY|DISTRICT|INDUSTRIAL|BUILDING|LAND PLOT|KHU PHO", folded_value)):
@@ -181,12 +189,20 @@ def read_printed(source, kind, labels):
         labels.setdefault(k,v)
     for k, v in extract_labels("\n".join(lines), kind).items():
         labels.setdefault(k, v)
-    if kind in {"COMMERCIAL_INVOICE", "PACKING_LIST", "SALES_CONTRACT_PO"}:
-        for line in lines[:8]:
+    if kind in {"COMMERCIAL_INVOICE", "PACKING_LIST", "SALES_CONTRACT_PO","ARRIVAL_NOTICE","DELIVERY_ORDER"}:
+        for line in lines[:3]:
             if _COMPANY.search(folded(line)) and len(line)<100 and ":" not in line and not _END.match(folded(line)):
                 result.issuer.value = line
                 break
-    for line in lines:
+    for index, line in enumerate(lines):
+        if kind in {"COMMERCIAL_INVOICE", "SALES_CONTRACT_PO", "PACKING_LIST"} and index < 15:
+            if m := re.fullmatch(r"DATE\s*:\s*(\d{1,2}\s+[A-Z]{3,9},?\s+\d{4})", line, re.I):
+                labels["issue_date"] = m[1]
+            if re.fullmatch(r"ORDER NO\.?\s+DATE",line,re.I) and index+1<len(lines):
+                if m := re.search(r"\b([A-Z][A-Z0-9/-]*\d[A-Z0-9/-]*)\s+([A-Z]{3},\d{1,2},\d{4})$",lines[index+1],re.I):
+                    labels.update(doc_number=m[1],issue_date=m[2])
+        if kind in {"COMMERCIAL_INVOICE", "SALES_CONTRACT_PO"}:
+            labels.update(summary_values(line))
         if m := re.fullmatch(r"(?:VESSEL NAME|VESSEL/VOYAGE NO\.?)\s*:\s*([A-Z][A-Z .'-]+?)\s+([A-Z0-9]*\d[A-Z0-9]*)",line,re.I):
             labels.update(vessel=m[1], voyage=m[2])
         if m := re.fullmatch(r"(?:CONTAINER|CONT\.?) NO\.?\s*:\s*((?:[A-Z]{4}\d{7}[ ,;/]*)+)",line,re.I):
@@ -195,6 +211,21 @@ def read_printed(source, kind, labels):
             labels["payment_method"] = m[1]
         if m := re.fullmatch(r"(?:NO\.?|SỐ)\s*:\s*(\S*\d\S*)",line,re.I):
             labels.setdefault("doc_number", m[1])
+        if m := re.fullmatch(r"\(NO\.?\s*:\s*([A-Z0-9./-]*\d[A-Z0-9./-]*)\)",line,re.I):
+            labels.setdefault("doc_number", m[1])
+        if m := re.fullmatch(r"SEAL/CONT NO\.?\s*:?\s*([A-Z]{3}U\d{7})/([A-Z0-9-]{5,18})",line,re.I):
+            labels.update(container_no=m[1],seal_no=m[2])
+        if m := re.fullmatch(r"VESSEL/VOYAGE NO\.?\s*:?\s*([A-Z][A-Z .'-]+?)\s+([A-Z0-9/-]*\d[A-Z0-9/-]*)",line,re.I):
+            labels.update(vessel=m[1],voyage=m[2])
+        if kind=="INSURANCE_POLICY":
+            if m := re.search(r"\bPOLICY NO\.?:\s*([A-Z0-9/-]*\d[A-Z0-9/-]*)",line,re.I):
+                labels.setdefault("doc_number",m[1])
+            if m := re.fullmatch(r"([A-Z]{3}U\d{7})/([A-Z0-9-]+)\s+HS CODE\s*:?\s*\d+",line,re.I):
+                labels.update(container_no=m[1],seal_no=m[2])
+            if m := re.fullmatch(r"N/M\s+(\d+)\s+(PALLETS?|CTNS?|PACKAGES?)\s+.+\s+(USD|EUR|CNY)\s+([\d.,]+)",line,re.I):
+                labels.update(packages=m[1],package_unit=m[2],insured_currency=m[3],insured_amount=m[4])
+            if m := re.search(r"Per conveyance S\.S\.\s+(.+?)\s+(\w*\d\w*)$",line,re.I):
+                labels.update(vessel=m[1],voyage=m[2])
     if kind in {"COMMERCIAL_INVOICE", "SALES_CONTRACT_PO", "PACKING_LIST"}:
         read_trade_lines(text, result, kind)
         if not result.line_items and "片数" in text and "平方米" in text and "包号" in text:
@@ -202,6 +233,13 @@ def read_printed(source, kind, labels):
     if kind in {"TRANSPORT_DOCUMENT", "DELIVERY_ORDER", "ARRIVAL_NOTICE"}:
         read_carriage(text, labels, result)
     return result
+
+
+def summary_values(line):
+    m = re.fullmatch(r"total amount\s*:\s*(\d+)\s+(pallets?|ctns?|cartons?)\s*(?:\([^)]{1,50}\)\s*)?"
+                     r"([\d.,]+)\s*(m2|m3|sqm|kg|pcs)\s+([\d.,]+)\s+(usd|eur|cny|vnd)", line, re.I)
+    return dict(zip(("packages","package_unit","goods_quantity","goods_unit","total_amount","currency"),
+                    m.groups())) if m else {}
 
 
 def read_veneer_list(text, result):
@@ -260,6 +298,19 @@ def read_carriage(text, labels, result):
                 found[key].add(value)
         if match := _EQUIPMENT.search(line):
             equipment.setdefault(match["container_no"], set()).add(match["seal_no"])
+        if m := re.fullmatch(r"([A-Z]{3}U\d{7})\s+FCL\s+\d{2}[A-Z]{2}\s+\((\d+)\s+(\w+)\)"
+                             r"\s+SEAL:\s*(\S+)\s+([\d.,]+)\s+([\d.,]+)", " ".join(cells), re.I):
+            equipment.setdefault(m[1],set()).add(m[4])
+            if re.search(r"KGS\(GROSS\)\s*\|\s*CBM", text, re.I):
+                for key, value in zip(("packages","package_unit","gross_weight","volume"),m.group(2,3,5,6)):
+                    found[key].add(value)
+        if re.search(r"HBL No\.", line, re.I) and len(cells)==6 and re.search(
+                r"Unit Of Measure\s*\|\s*Quantity\s*\|\s*Weight\s*\|\s*Volume", text, re.I):
+            if re.fullmatch(r"PP|PLTS?|CTNS?|PALLETS?",cells[2],re.I) and cells[3].isdigit():
+                found["package_unit"].add(cells[2])
+                found["packages"].add(cells[3])
+                if all(re.fullmatch(r"[\d.,]+",v) for v in cells[4:]):
+                    found["volume"].add(cells[5])
         if re.search(r"WEIGHT/MEASUREMENT", line, re.I):
             cargo = True
         if re.search(r"FEE|FREIGHT|EXCHANGRATE|REMARKS|UNIT\s*PRICE", line, re.I):
@@ -289,7 +340,8 @@ def read_carriage(text, labels, result):
             result.line_items.append(item)
     for key, values in found.items():
         if len(values) == 1 and (key not in {"gross_weight","gross_weight_unit","volume","volume_unit",
-                                             "packages","package_unit"} or len(equipment) == 1):
+                                             "packages","package_unit"} or len(equipment) == 1 or
+                                  (not equipment and "container_no" in found and len(found["container_no"])==1)):
             labels.setdefault(key, next(iter(values)))
 
 
@@ -312,8 +364,12 @@ def read_trade_lines(text, result, kind):
                     continue
             elif not (re.search(r"UNIT\s*PRICE|U'PRICE", header) and "AMOUNT" in header):
                 continue
+            if i+1 < len(lines) and "|" in lines[i+1] and re.fullmatch(r"[()A-Z0-9 |]{3,50}", lines[i+1], re.I):
+                header += " " + folded(lines[i+1])
             active = True
             units = set(re.findall(r"\b(?:PCS|KGS?|CTNS?|SETS?|M2|SQM|CBM|MBF|MTK)\b", header))
+            if packing and "PCS" in units:
+                units -= {"KG","KGS"}
             currency = set(re.findall(r"\b(?:USD|EUR|CNY|VND|JPY)\b", header))
             continue
         if any(heading(v) in {"TOTAL", "GRAND TOTAL", "TONG CONG"} for v in cells[:2]):
@@ -385,6 +441,10 @@ def safe_value(key, value):
     if not value or len(value)>130 or heading(value) in _HEADERS or heading(value) in _ROLES:
         return False
     if re.match(r"^(?:TYPE OF MOVEMENT|LOADING PIER|ORIGINALS TO BE|FREIGHT PAYABLE|DESCRIPTION OF GOODS|MARKS AND)", heading(value)):
+        return False
+    if key == "booking_no" and not re.fullmatch(r"[A-Za-z0-9./_-]+",value.strip(": ")):
+        return False
+    if key.endswith(("_port","_place")) and re.match(r"^(?:FINAL DESTINATION|PLACE OF|PORT OF|TERMINAL NAME)", heading(value)):
         return False
     if key.endswith(("_no","_date","number","weight","packages")):
         return bool(re.search(r"\d",value))
@@ -512,6 +572,8 @@ def spreadsheet_rows(grid, kind):
                 if label in {"STAMP OR SIGNATURE", "SIGNED BY"}:
                     continue
                 for part in v.splitlines():
+                    for attr, value in summary_values(part.strip()).items():
+                        emit(keys.get(attr),value,i,j)
                     match = _LABEL.match(part.strip())
                     if not match or not match[2]:
                         continue

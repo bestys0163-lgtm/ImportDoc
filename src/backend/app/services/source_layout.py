@@ -53,8 +53,12 @@ def _page_words(path: Path, mtime: int, page_index: int, allow_ocr: bool) -> tup
         with pymupdf.open(path) as pdf:
             page = pdf[page_index]
             width, height = page.rect.width, page.rect.height
-            native = tuple(Word(word[4], (word[0] / width, word[1] / height, word[2] / width, word[3] / height))
-                           for word in page.get_text("words", sort=True))
+            # MuPDF returns unrotated text coordinates. OCR and the browser use
+            # the displayed page. Align them before reconstructing columns.
+            rotation = page.rotation_matrix
+            native = tuple(Word(word[4], (rect.x0 / width, rect.y0 / height, rect.x1 / width, rect.y1 / height))
+                           for word in page.get_text("words", sort=True)
+                           for rect in [pymupdf.Rect(word[:4]) * rotation])
             if not allow_ocr or (len(native) >= 30 and not page.get_images()) or not shutil.which("tesseract"):
                 return native
             pixels = page.get_pixmap(dpi=raster_dpi(page, 265, 3100), colorspace=pymupdf.csGRAY)

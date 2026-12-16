@@ -32,7 +32,7 @@ UNIT_ALIASES = {
     "SET": "sets", "SETS": "sets", "BUNDLE": "bundles", "BUNDLES": "bundles",
     "PALLET": "pallets", "PKG": "packages", "PKGS": "packages", "PACKAGE": "packages",
     "KGM": "kg", "MTQ": "m³", "TNE": "t", "LBR": "lb", "LB": "lb", "LBS": "lb",
-    "MBF": "MBF",
+    "MBF": "MBF", "平方米": "m²",
 }
 
 
@@ -57,13 +57,13 @@ def normalize_date(value: str | None) -> str | None:
         y, mo, d = (int(g) for g in m.groups())
         return _iso(y, mo, d)
 
-    m = re.fullmatch(r"([A-Za-z]{3,9})\.?\s*(\d{1,2})\s*,\s*(\d{4})", text)
+    m = re.fullmatch(r"([A-Za-z]{3,9})\.?,?\s*(\d{1,2})\s*,\s*(\d{4})", text)
     if m:
         mon = _month(m.group(1))
         if mon:
             return _iso(int(m.group(3)), mon, int(m.group(2)))
 
-    m = re.fullmatch(r"(\d{1,2})[ /-]([A-Za-z]{3,9})\.?[ /-](\d{4})", text)
+    m = re.fullmatch(r"(\d{1,2})[ /-]([A-Za-z]{3,9})[.,]?[ /-](\d{4})", text)
     if m:
         mon = _month(m.group(2))
         if mon:

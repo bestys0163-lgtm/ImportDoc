@@ -32,6 +32,41 @@ def _capture(row, pattern, mapping, line=None, locale=None):
     return result
 
 
+def _cn_export(lines):
+    """Read labelled export boxes. Standard container units are not a container count."""
+    cells = []
+    line = 0
+    for i, row in enumerate(lines):
+        text = " ".join(w.text for w in row)
+        cells.extend(_capture(row, r"海关编号[：:]\s*(\d{18})\b", ["document.doc_number"]))
+        cells.extend(_capture(row, r"境内发货人\(([A-Z0-9]{15,20})\)", ["party.exporter.tax_code"]))
+        cells.extend(_capture(row, r"集装箱标箱数及号码[：:]\s*\d+;([A-Z]{3}U\d{7});", ["transport.container_no"]))
+        if i+1 >= len(lines):
+            continue
+        below = lines[i+1]
+        if "境内发货人" in text and "出境关别" in text:
+            cells.extend(_capture(below, r"^(\S+公司)\s", ["party.exporter"]))
+        if "运输工具名称及航次号" in text and "提运单号" in text:
+            cells.extend(_capture(below, r"^(.+?)\s+水路运输\s+(.+?)/([A-Z0-9.-]+)\s+([A-Z0-9-]+)$",
+                                  ["party.consignee", "transport.vessel","transport.voyage","transport.waybill_no"]))
+        if "合同协议号" in text:
+            cells.extend(_capture(below, r"^([A-Z0-9/-]+)\s", ["reference.contract_no"]))
+        if re.search(r"件数\s*毛重\(千克\)\s*净重\(千克\)\s*成交方式", text):
+            cells.extend(_capture(below, r"^(\S+)\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+([A-Z]{3})\b",
+                                  ["transport.package_unit","transport.packages","transport.gross_weight_kg",
+                                   "transport.net_weight_kg","transport.invoice_terms"], locale="period_decimal"))
+            cells.extend(_capture(row, r"毛重\((千克)\)\s*净重\((千克)\)",
+                                  ["transport.gross_weight_unit","transport.net_weight_unit"]))
+        if re.match(r"^\d+\s+\d{10}\s*[\u4e00-\u9fff]", text):
+            line += 1
+            cells.extend(_capture(row, r"^\d+\s+(\d{10})\s*([^\s]+)\s+(\d+(?:\.\d+)?)(千克|件|米|套)\s+([\d.]+)\s",
+                                  ["line.hs_code","line.description","line.quantity","line.unit","line.unit_price"],
+                                  line, "period_decimal"))
+            cells.extend(_capture(below, r"\s([\d.]+)\s+\(([A-Z]{3})\)\s+\([A-Z]{3}\)",
+                                  ["line.amount","line.origin_country_code"], line, "period_decimal"))
+    return cells
+
+
 def _wood_form(lines):
     """Vietnamese quarantine forms and Bảng kê gỗ nhập khẩu."""
     text = "\n".join(" ".join(w.text for w in row) for row in lines)
@@ -96,6 +131,12 @@ def _wood_form(lines):
 def _phyto(lines):
     fields = []
     for row in lines:
+        fields.extend(_capture(row, r"^\W*(\d+(?:\.\d+)?)\s*(M3|CBM)\s*/\W*(\d+(?:\.\d+)?)\s*(KGS?)$",
+                               ["transport.volume_cbm","transport.volume_unit","transport.goods_quantity",
+                                "transport.goods_unit"],locale="period_decimal"))
+        fields.extend(_capture(row, r"^\W*(\d+)\s*(PALLETS?|BUNDLES?|PACKAGES?)$",
+                               ["transport.packages","transport.package_unit"]))
+        fields.extend(_capture(row, r"^([A-Z]{3}U\d{7})$",["transport.container_no"]))
         fields.extend(_capture(row, r"\b([A-Z]-[A-Z]-\d{4,}-\d+-\d+-[A-Z])\b", ["document.doc_number"]))
         fields.extend(_capture(row, r"(\d+(?:[.,]\d+)?) (Cubic Meters)\b",
                                ["transport.volume_cbm", "transport.volume_unit"], locale="period_decimal"))
@@ -266,7 +307,9 @@ def repair_wood_page(rows, words: tuple[Word, ...], page: int, kind: str):
     lines = visual_rows(words)
     text = "\n".join(" ".join(w.text for w in line) for line in lines)
     cells, groups = [], []
-    if kind in {"SALES_CONTRACT_PO", "COMMERCIAL_INVOICE"}:
+    if kind == "EXPORT_DECLARATION" and "出口货物报关单" in text:
+        cells = _cn_export(lines)
+    elif kind in {"SALES_CONTRACT_PO", "COMMERCIAL_INVOICE"}:
         cells = commercial_cells(words, kind)
     elif re.search(r"khối lượng cả bì|kiểm dịch thực vật|chủ gỗ nhập khẩ|thông tin chi tiết gỗ", text, re.I):
         cells = _wood_form(lines)

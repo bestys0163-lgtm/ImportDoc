@@ -326,7 +326,8 @@ class ExtractionService:
             types, details = [], []
             for manifest in manifests:
                 source = await asyncio.to_thread(read_page, path, manifest.index, manifest.text,
-                                                 manifest.strategy == STRATEGY_VISION)
+                                                 manifest.strategy == STRATEGY_VISION,
+                                                 self.offline and manifest.strategy == STRATEGY_TEXT_PLUS_VISION)
                 result = await classify_local(self.llm, source.text, path, manifest.index)
                 if self.offline and result.doc_type == "OTHER" and types:
                     from .offline import continuation
@@ -551,7 +552,8 @@ class ExtractionService:
             has_bundle_table = bool(bundle_layout and bundle_layout[1])
             header_only = metadata_only or has_bundle_table
             if self.local:
-                source = await asyncio.to_thread(read_page, path, index, manifest.text, manifest.strategy == "VISION")
+                source = await asyncio.to_thread(read_page, path, index, manifest.text, manifest.strategy == "VISION",
+                                                self.offline and manifest.strategy == "TEXT_PLUS_VISION")
                 if self.offline and bundle_layout is None and manifest.strategy != "TEXT_PLUS_VISION":
                     bundle_layout = (source.words, [])
                 page_rows = await self._local_rows(source, specs, doc_type, header_only, path, pages, index)

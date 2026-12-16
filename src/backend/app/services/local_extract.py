@@ -24,7 +24,12 @@ class LocalPage:
     scan: bool = False
 
 
-def read_page(path: Path, index: int, text: str, scan: bool) -> LocalPage:
+def read_page(path: Path, index: int, text: str, scan: bool, mixed: bool = False) -> LocalPage:
+    if mixed and not scan:
+        # Some scans have a large but corrupt invisible OCR text layer. Leave
+        # clean selectable text (including logos and codes) on the fast path.
+        damaged = re.findall(r"[a-zA-Z0-9][{}\\^~*?][a-zA-Z0-9]|\ufffd|[A-Za-z]{2,}\d[A-Za-z]{2,}", text)
+        scan = len(damaged) >= 3
     words = page_words(path, index, allow_ocr=scan)
     # Encoded barcode fonts produce stacked all-letter runs, not source text.
     glyphs = [w for w in words if re.fullmatch(r"[A-P]{18,}", w.text)]
@@ -120,9 +125,9 @@ def supported_rows(rows, source: LocalPage, grid):
         evidence = text
         if row.field_key.split(".")[-1] in {
             "gross_weight", "gross_weight_kg", "gross_weight_unit", "net_weight", "net_weight_kg",
-            "net_weight_unit", "volume", "volume_cbm", "volume_unit",
+            "net_weight_unit", "volume", "volume_cbm", "volume_unit", "goods_quantity", "goods_unit",
         }:
-            evidence = re.sub(r"(?<=\d)(?=KGS?\b|KGM\b|CBM\b|M³\b)", " ", text, flags=re.I)
+            evidence = re.sub(r"(?<=\d)(?=KGS?\b|KGM\b|CBM\b|M[23²³]\b)", " ", text, flags=re.I)
         if id(row) not in boxes and not all(_supported(part, evidence) for part in parts):
             continue
         if source.scan or not row.grounding_verified:
