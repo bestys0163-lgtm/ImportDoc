@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
@@ -28,15 +28,6 @@ const STATUS_OPTIONS: { value: "" | ShipmentStatus; label: string }[] = [
   { value: "READY_TO_EXPORT", label: "Sẵn sàng xuất" },
   { value: "EXPORTED", label: "Đã xuất" },
 ];
-
-function useDebounced<T>(value: T, delay = 250): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delay);
-    return () => clearTimeout(timer);
-  }, [value, delay]);
-  return debounced;
-}
 
 const CARD = "rounded-lg border border-hairline bg-canvas";
 const CELL = "py-4 pr-3 align-top";
@@ -189,14 +180,18 @@ export default function ShipmentsPage() {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<"" | ShipmentStatus>("");
   const [showForm, setShowForm] = useState(false);
-  const debouncedSearch = useDebounced(search.trim());
+  const query = search.trim().toLocaleLowerCase("vi");
 
   const shipmentsQuery = useQuery({
-    queryKey: ["shipments", debouncedSearch, status],
-    queryFn: () => api.listShipments({ q: debouncedSearch || undefined, status: status || undefined }),
+    queryKey: ["shipments"],
+    queryFn: () => api.listShipments(),
   });
 
-  const shipments = shipmentsQuery.data;
+  const shipments = useMemo(() => shipmentsQuery.data?.filter((item) =>
+    (!status || item.status === status) &&
+    (!query || item.code.toLocaleLowerCase("vi").includes(query) ||
+      item.customer_name?.toLocaleLowerCase("vi").includes(query))
+  ), [shipmentsQuery.data, query, status]);
 
   useEffect(() => {
     if (location.hash === "#danh-sach-lo-hang") {
@@ -258,12 +253,12 @@ export default function ShipmentsPage() {
               <EmptyState
                 title="Chưa có lô hàng nào"
                 description={
-                  debouncedSearch || status
+                  query || status
                     ? "Không có lô hàng phù hợp với bộ lọc hiện tại."
                     : "Tạo lô hàng đầu tiên để bắt đầu tải chứng từ."
                 }
                 action={
-                  !debouncedSearch && !status ? (
+                  !query && !status ? (
                     <Button variant="primary" onClick={() => setShowForm(true)}>
                       Tạo lô hàng
                     </Button>

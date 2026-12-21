@@ -1,7 +1,10 @@
-import { useEffect, useState, type FormEvent } from "react";
-import port from "../assets/logistics/port-dawn.jpg";
-import warehouse from "../assets/logistics/warehouse-noon.jpg";
-import road from "../assets/logistics/road-night.jpg";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import port from "../assets/logistics/port-dawn.webp";
+import warehouse from "../assets/logistics/warehouse-noon.webp";
+import road from "../assets/logistics/road-night.webp";
+import portThumb from "../assets/logistics/port-dawn-thumb.webp";
+import warehouseThumb from "../assets/logistics/warehouse-noon-thumb.webp";
+import roadThumb from "../assets/logistics/road-night-thumb.webp";
 
 const scenes = [
   {
@@ -10,6 +13,7 @@ const scenes = [
     label: "Quản lý lô hàng",
     title: ["Quản lý", "lô hàng"],
     image: port,
+    thumbnail: portThumb,
     description: "Theo dõi hồ sơ nhập khẩu từ lúc nhận chứng từ đến khi xuất tờ khai.",
   },
   {
@@ -18,6 +22,7 @@ const scenes = [
     label: "Rà soát chứng từ",
     title: ["Rà soát", "chứng từ"],
     image: warehouse,
+    thumbnail: warehouseThumb,
     description: "Đọc chứng từ, kiểm tra dữ liệu trích xuất và xem hồ sơ còn thiếu gì.",
   },
   {
@@ -26,6 +31,7 @@ const scenes = [
     label: "Xuất Excel",
     title: ["Sẵn sàng", "xuất Excel"],
     image: road,
+    thumbnail: roadThumb,
     description: "Đối chiếu thông tin giữa các chứng từ và xuất dữ liệu đã rà soát.",
   },
 ] as const;
@@ -48,6 +54,15 @@ export default function ShipmentHero({
   const [scene, setScene] = useState({ active: 0, outgoing: null as number | null });
   const [paused, setPaused] = useState(false);
   const [reduced, setReduced] = useState(prefersReducedMotion);
+  const hero = useRef<HTMLElement>(null);
+  const [inView, setInView] = useState(true);
+
+  useEffect(() => {
+    if (!hero.current || !window.IntersectionObserver) return;
+    const observer = new IntersectionObserver(([entry]) => setInView(entry.isIntersecting));
+    observer.observe(hero.current);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
@@ -57,7 +72,7 @@ export default function ShipmentHero({
   }, []);
 
   useEffect(() => {
-    if (paused || reduced) return;
+    if (paused || reduced || !inView) return;
     let timer: number | undefined;
     const schedule = () => {
       window.clearTimeout(timer);
@@ -73,7 +88,7 @@ export default function ShipmentHero({
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", schedule);
     };
-  }, [scene.active, paused, reduced]);
+  }, [scene.active, paused, reduced, inView]);
 
   function chooseScene(index: number) {
     setScene((current) => current.active === index
@@ -90,19 +105,19 @@ export default function ShipmentHero({
   const animating = scene.outgoing !== null && !reduced;
 
   return (
-    <section className="shipment-hero" aria-label="Quản lý chứng từ nhập khẩu">
+    <section ref={hero} className="shipment-hero" aria-label="Quản lý chứng từ nhập khẩu">
       <div className="shipment-hero-scenes" aria-hidden="true">
         {scenes.map(({ image, title, period }, index) => {
           const isCurrent = scene.active === index;
           const isVisible = isCurrent || (animating && scene.outgoing === index);
+          if (!isVisible) return null;
           return (
             <div
               key={period}
               className="shipment-hero-scene"
               data-period={period}
               data-current={isCurrent || undefined}
-              data-wipe={(isCurrent && animating) || undefined}
-              hidden={!isVisible}
+              data-entering={(isCurrent && animating) || undefined}
               onAnimationEnd={(event) => {
                 if (event.target === event.currentTarget && isCurrent && animating) {
                   setScene((current) => current.active === index ? { active: index, outgoing: null } : current);
@@ -117,12 +132,11 @@ export default function ShipmentHero({
             </div>
           );
         })}
-        {animating ? <div key={scene.active} className="shipment-hero-mist" /> : null}
       </div>
 
       <div className="shipment-hero-inner">
         <div className="shipment-hero-rail" aria-label="Góc nhìn logistics" role="group">
-          {scenes.map(({ image, label, timeLabel, period }, index) => (
+          {scenes.map(({ thumbnail, label, timeLabel, period }, index) => (
             <button
               type="button"
               key={period}
@@ -131,7 +145,7 @@ export default function ShipmentHero({
               aria-pressed={index === scene.active}
               onClick={() => chooseScene(index)}
             >
-              <img src={image} alt="" />
+              <img src={thumbnail} alt="" />
             </button>
           ))}
           <span>{phase.timeLabel}</span>

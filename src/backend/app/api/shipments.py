@@ -17,7 +17,7 @@ class ShipmentCreate(BaseModel):
     customer_name: str | None = None
 
 
-def _summary(shipment: Shipment, docs: list[Document], doc_count: int, critical_open: int) -> dict:
+def _summary(shipment: Shipment, doc_count: int, extracted: int, failed: int, critical_open: int) -> dict:
     return {
         "id": shipment.id,
         "code": shipment.code,
@@ -25,8 +25,8 @@ def _summary(shipment: Shipment, docs: list[Document], doc_count: int, critical_
         "status": shipment.status,
         "created_at": shipment.created_at,
         "document_count": doc_count,
-        "extracted_count": len([d for d in docs if d.status == "EXTRACTED"]),
-        "failed_count": len([d for d in docs if d.status == "FAILED"]),
+        "extracted_count": extracted,
+        "failed_count": failed,
         "critical_unreviewed": critical_open,
     }
 
@@ -44,6 +44,14 @@ async def create_shipment(body: ShipmentCreate, session: AsyncSession = Depends(
     return {"id": shipment.id, "code": shipment.code, "status": shipment.status}
 
 
+def _open_critical_filters():
+    return (
+        ExtractedField.critical.is_(True),
+        ExtractedField.review_status.in_(["UNREVIEWED", "NEEDS_REVIEW"]),
+        ExtractedField.grounding_verified.is_(False),
+    )
+
+
 async def _open_critical_count(session: AsyncSession, shipment_id: int) -> int:
     return (
         await session.execute(
@@ -52,9 +60,7 @@ async def _open_critical_count(session: AsyncSession, shipment_id: int) -> int:
             .join(Document, ExtractedField.document_id == Document.id)
             .where(
                 Document.shipment_id == shipment_id,
-                ExtractedField.critical.is_(True),
-                ExtractedField.review_status.in_(["UNREVIEWED", "NEEDS_REVIEW"]),
-                ExtractedField.grounding_verified.is_(False),
+                *_open_critical_filters(),
             )
         )
     ).scalar_one()
@@ -97,18 +103,31 @@ async def list_shipments(
     status: str | None = None,
     session: AsyncSession = Depends(get_session),
 ):
-    stmt = select(Shipment).where(Shipment.status != "DELETED").order_by(Shipment.created_at.desc())
+    # Count fields separately so a document with many fields still counts once.
+    open_fields = (
+        select(func.count(ExtractedField.id))
+        .where(ExtractedField.document_id == Document.id, *_open_critical_filters())
+        .correlate(Document)
+        .scalar_subquery()
+    )
+    stmt = (
+        select(
+            Shipment,
+            func.count(Document.id),
+            func.count(Document.id).filter(Document.status == "EXTRACTED"),
+            func.count(Document.id).filter(Document.status == "FAILED"),
+            func.sum(open_fields),
+        )
+        .outerjoin(Document, Document.shipment_id == Shipment.id)
+        .where(Shipment.status != "DELETED")
+        .group_by(Shipment.id)
+        .order_by(Shipment.created_at.desc())
+    )
     if q:
         stmt = stmt.where(Shipment.code.ilike(f"%{q}%") | Shipment.customer_name.ilike(f"%{q}%"))
     if status:
         stmt = stmt.where(Shipment.status == status)
-    shipments = (await session.execute(stmt)).scalars().all()
-
-    out = []
-    for shipment in shipments:
-        docs = (await session.execute(select(Document).where(Document.shipment_id == shipment.id))).scalars().all()
-        out.append(_summary(shipment, docs, len(docs), await _open_critical_count(session, shipment.id)))
-    return out
+    return [_summary(*row) for row in await session.execute(stmt)]
 
 
 @router.get("/shipments/{shipment_id}")
@@ -118,7 +137,8 @@ async def get_shipment(shipment_id: int, session: AsyncSession = Depends(get_ses
         raise HTTPException(404, "Không tìm thấy shipment")
     docs = (await session.execute(select(Document).where(Document.shipment_id == shipment.id))).scalars().all()
     return {
-        **_summary(shipment, docs, len(docs), await _open_critical_count(session, shipment.id)),
+        **_summary(shipment, len(docs), sum(d.status == "EXTRACTED" for d in docs),
+                   sum(d.status == "FAILED" for d in docs), await _open_critical_count(session, shipment.id)),
         "document_duplicates": await _duplicate_documents(session, docs),
         "documents": [
             {

@@ -1,9 +1,3 @@
-@property --shipment-wipe-front {
-  syntax: "<percentage>";
-  inherits: false;
-  initial-value: 0%;
-}
-
 .shipment-hero {
   --hero-gutter: max(5vw, calc((100% - 1430px) / 2));
   --hero-photo-filter: saturate(.86) contrast(1.06);
@@ -23,9 +17,8 @@
 }
 
 .shipment-hero-scene[data-current] { z-index: 1; }
-.shipment-hero-scene[data-wipe] {
-  mask-image: linear-gradient(to left, #000 max(0%, calc(var(--shipment-wipe-front) - 30%)), transparent var(--shipment-wipe-front));
-  animation: shipment-wipe 1.12s cubic-bezier(.55,.05,.3,.99) both;
+.shipment-hero-scene[data-entering] {
+  animation: shipment-fade .4s ease-out both;
 }
 .shipment-hero-scene > img {
   width: 100%;
@@ -62,18 +55,6 @@
   letter-spacing: -.033em;
   color: var(--color-canvas);
   text-shadow: 0 12px 60px #06132970;
-}
-
-.shipment-hero-mist {
-  position: absolute;
-  z-index: 2;
-  inset-block: 0;
-  width: 43%;
-  transform: translateX(-50%);
-  background: radial-gradient(ellipse, #d8ecffb0, #95c6ff40 44%, transparent 73%);
-  filter: blur(15px);
-  mix-blend-mode: screen;
-  animation: shipment-mist 1.12s cubic-bezier(.55,.05,.3,.99) both;
 }
 
 .shipment-hero-inner { position: absolute; z-index: 3; inset: 0; }
@@ -203,11 +184,9 @@
   text-wrap: balance;
 }
 
-@keyframes shipment-wipe { to { --shipment-wipe-front: 132%; } }
-@keyframes shipment-mist {
-  0% { left: 111%; opacity: 0; }
-  48% { opacity: .78; }
-  100% { left: -15%; opacity: 0; }
+@keyframes shipment-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @media (max-width: 850px) {
